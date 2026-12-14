@@ -112,3 +112,20 @@ test('planBacklog: gelernte Zuordnung schlägt die Regel', () => {
   const plan = planBacklog([row('1', 'toom BM Elsenfeld')], alltag, learned, new Set())
   assert.deepEqual(plan.get('Lebensmittel'), ['1'])
 })
+
+// Regression: "Entgelt Karte 0,77 EUR" steht in jeder Auslandskartenzahlung; die Gehalt-Regel matchte darauf.
+const alipay = (haendler: string) =>
+  `Alipay.${haendler}/CHAOYANGQUDONGSIHUANZHONGLU56HAO23.11.2026 / 18:14 OrtszeitPHYS Zahlung 9,84 CNY 1 EUR   7,28888 CNY Entgelt Karte 0,77 EUR 11002811 50190`
+
+test('Alipay-Kauf mit Kartenentgelt wird nicht zu "Gehalt"', () => {
+  const mitGehalt: FinanceCategory[] = [{ ...kat('Gehalt'), type: 'income' }, kat('Lebenserhaltung')]
+  for (const h of ['OtherRetail711', 'Supermarkets', 'Yum China']) {
+    assert.equal(suggestCategory('DZ BANK AG', alipay(h), mitGehalt, new Map(), -2.12), null)
+  }
+})
+
+test('Einnahme-Kategorie wird nie fuer eine Belastung vorgeschlagen, wohl aber fuer eine Gutschrift', () => {
+  const mitGehalt: FinanceCategory[] = [{ ...kat('Gehalt'), type: 'income' }]
+  assert.equal(suggestCategory('Arbeitgeber GmbH', 'Gehalt November', mitGehalt, new Map(), -50), null)
+  assert.equal(suggestCategory('Arbeitgeber GmbH', 'Gehalt November', mitGehalt, new Map(), 2500)?.name, 'Gehalt')
+})

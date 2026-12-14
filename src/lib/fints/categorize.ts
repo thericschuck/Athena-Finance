@@ -129,7 +129,7 @@ const RULES: CategoryRule[] = [
   {
     candidates: ['Gehalt'],
     patterns: [
-      /\b(gehalt|lohn|entgelt|vergütung|gehaltseingang|lohneingang)\b/i,
+      /\b(gehalt|lohn|vergütung|gehaltseingang|lohneingang)\b/i,
     ],
   },
   {
@@ -307,6 +307,16 @@ export function lernSchluessel(counterpartName: string | null | undefined, descr
 const ABWICKLER = /\b(paypal|dz\s?bank|klarna|stripe|payone|adyen|sumup|concardis|worldline|ratepay)\b/i
 
 /**
+ * Der Gebührenhinweis der Bank bei Auslandskartenzahlungen ("... Entgelt Karte 0,77 EUR ...") steht in jedem
+ * Verwendungszweck und ist kein Inhalt der Buchung: Regeln dürfen darauf nicht feuern (das Wort "Entgelt" machte
+ * jeden Alipay-Kauf zum "Gehalt").
+ */
+function entferneGebuehrenhinweis(beschreibung: string | null | undefined): string | null {
+  if (!beschreibung) return null
+  return beschreibung.replace(/\bentgelt\s+karte\s+[\d.,]+\s*eur\b/gi, ' ')
+}
+
+/**
  * Suggests a real Finance category for a transaction: first from what the user has already
  * chosen for this same counterparty (see buildLearnedCategoryMap), then falling back to the
  * keyword rules. Returns null if neither finds a match, or a matching rule's candidate
@@ -338,13 +348,16 @@ export function suggestCategory(
 
   // Regeln: bei einem Abwickler nur auf Händler und Verwendungszweck, nie auf den Namen des Abwicklers.
   const name = counterpartName && ABWICKLER.test(counterpartName) ? '' : counterpartName ?? ''
-  const text = `${name} ${haendler ?? ''} ${description ?? ''}`.toLowerCase()
+  const text = `${name} ${haendler ?? ''} ${entferneGebuehrenhinweis(description) ?? ''}`.toLowerCase()
   if (!text.trim()) return null
 
+  const betrag = alsZahl(amount)
   for (const rule of RULES) {
     if (!rule.patterns.some(p => p.test(text))) continue
     for (const candidate of rule.candidates) {
       const match = pickCategoryByName(candidate, categories)
+      // Richtungsschutz: eine Einnahme-Kategorie (Gehalt, ...) passt nie zu einer Belastung.
+      if (match && match.type === 'income' && betrag !== null && betrag < 0) continue
       if (match) return match
     }
   }
