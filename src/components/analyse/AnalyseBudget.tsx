@@ -1,9 +1,13 @@
 import Link from 'next/link'
 import { getAuthUser } from '@/lib/supabase/server'
-import { getBudgetCategories, getBudgetItems, getIncomeTarget } from '@/lib/data/finance-budget'
+import {
+  getBudgetCategories, getBudgetContracts, getBudgetItems, getBuchungsKategorienFuerBudget, getIncomeTarget,
+} from '@/lib/data/finance-budget'
+import { budgetModusVon, entscheideVertrag, kalkuliere } from '@/lib/budget/rechnen'
+import { effektiveRollen } from '@/lib/tax/rollen'
 import { fmtCurrency } from '@/lib/format'
 import {
-  berechneBudget, einkommensVergleich, mindestNetto, statusFarbe,
+  berechneBudget, einkommensVergleich, statusFarbe,
   type BudgetStatus,
 } from '@/lib/analyse/budget'
 import type { AnalyseAbschnittProps } from '@/lib/analyse/typen'
@@ -30,10 +34,12 @@ export async function AnalyseBudget({ daten }: AnalyseAbschnittProps) {
   const { supabase, user } = await getAuthUser()
   if (!user) return null
 
-  const [kategorien, posten, ziel] = await Promise.all([
+  const [kategorien, posten, ziel, vertraege, buchungsKategorien] = await Promise.all([
     getBudgetCategories(supabase, daten.scopeCtx),
     getBudgetItems(supabase, daten.scopeCtx),
     getIncomeTarget(supabase, daten.scopeCtx.userId), // income_targets: OWNER-ONLY (entscheidet finance-budget.ts)
+    getBudgetContracts(supabase, daten.scopeCtx),
+    getBuchungsKategorienFuerBudget(supabase),
   ])
 
   const eur = (n: number) => fmtCurrency(n, 'EUR', daten.locale)
@@ -54,10 +60,12 @@ export async function AnalyseBudget({ daten }: AnalyseAbschnittProps) {
     )
   }
 
+  const rollen = effektiveRollen(buchungsKategorien)
   const fenster = daten.fenster
   const e = berechneBudget({
     budgets: kategorien.map(k => ({
       id: k.id, name: k.name, icon: k.icon, monatsBudget: k.monthly_budget == null ? null : Number(k.monthly_budget),
+      kategorieId: k.category_id,
     })),
     kategorien: daten.categories,
     zeilen: daten.monatsZeilen,
@@ -67,10 +75,15 @@ export async function AnalyseBudget({ daten }: AnalyseAbschnittProps) {
   })
   const einkommen = einkommensVergleich(
     daten.monatsZeilen, fenster, e.monate,
-    mindestNetto(
-      posten.map(p => ({ unit_price: Number(p.unit_price), quantity: Number(p.quantity), interval_days: Number(p.interval_days) })),
+    // Dasselbe Mindestgehalt wie auf /finance/budget (inkl. Verträge, ohne Geschäftliches): lib/budget/rechnen.ts.
+    kalkuliere(
+      vertraege.map(v => entscheideVertrag(
+        { ...v, amount: Number(v.amount), budget_mode: budgetModusVon(v.budget_mode) },
+        rollen, daten.heute,
+      )),
+      posten.map(p => ({ ...p, unit_price: Number(p.unit_price), quantity: Number(p.quantity), interval_days: Number(p.interval_days) })),
       ziel ? { buffer_pct: Number(ziel.buffer_pct), tax_pct: Number(ziel.tax_pct), savings_pct: Number(ziel.savings_pct) } : null,
-    ),
+    ).netto,
   )
   const g = e.gesamt
   const p = e.prognose
@@ -117,8 +130,8 @@ export async function AnalyseBudget({ daten }: AnalyseAbschnittProps) {
         </div>
       ) : (
         <p className="text-sm text-muted-foreground">
-          Keine Budgetkategorie passt zu einer Buchungskategorie. Gib beiden denselben Namen, dann
-          erscheint hier das Ist.
+          Keine Budgetkategorie ist mit einer Buchungskategorie verknüpft. Verknüpfe sie auf der
+          Budget-Seite (oder gib beiden denselben Namen), dann erscheint hier das Ist.
         </p>
       )}
 
@@ -126,7 +139,7 @@ export async function AnalyseBudget({ daten }: AnalyseAbschnittProps) {
 
       {e.offen.length > 0 && (
         <p className="text-xs text-muted-foreground">
-          Nicht zugeordnet (keine Buchungskategorie gleichen Namens): {e.offen.map(b => b.name).join(', ')}.
+          Nicht zugeordnet (auf der Budget-Seite verknüpfen): {e.offen.map(b => b.name).join(', ')}.
         </p>
       )}
 
@@ -148,7 +161,7 @@ export async function AnalyseBudget({ daten }: AnalyseAbschnittProps) {
             />
           </div>
           <p className="text-xs text-muted-foreground">
-            Netto-Mindestgehalt aus den Posten der Budget-Seite (inkl. Puffer und Sparen) gegen die
+            Netto-Mindestgehalt der Budget-Seite (Verträge, Posten, Puffer und Sparen) gegen die
             Einnahmen im Zeitraum.
           </p>
         </div>

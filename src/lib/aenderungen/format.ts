@@ -188,6 +188,7 @@ const FELDER: Record<string, Feld> = {
   type: { label: 'Typ', art: 'text' },
   transaction_type: { label: 'Typ', art: 'text' },
   frequency: { label: 'Intervall', art: 'text' },
+  budget_mode: { label: 'Im Budget', art: 'text' },
   status: { label: 'Status', art: 'text' },
   provider: { label: 'Anbieter', art: 'text' },
   creditor: { label: 'Gläubiger', art: 'text' },

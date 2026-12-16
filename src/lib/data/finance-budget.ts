@@ -8,7 +8,7 @@ type DB = SupabaseClient<Database>
 
 /** Alle Budget-Kategorien (kleine Stammdatenliste), nach sort_order, dann Name. */
 export async function getBudgetCategories(supabase: DB, ctx: ScopeContext) {
-  const q = supabase.from('budget_categories').select('id, name, icon, monthly_budget, sort_order, shared')
+  const q = supabase.from('budget_categories').select('id, name, icon, monthly_budget, sort_order, shared, category_id')
   const { data } = await applyOwnerScope(q, ctx)
     .order('sort_order')
     .order('name')
@@ -32,6 +32,25 @@ export async function getIncomeTarget(supabase: DB, userId: string) {
     .order('created_at')
     .limit(1)
   return data?.[0] ?? null
+}
+
+/** Verträge für das Budget (Fixkosten/Sparraten), nach Name. Kleine Stammdatenliste, Scope wie die Verträge-Seite. */
+export async function getBudgetContracts(supabase: DB, ctx: ScopeContext) {
+  const q = supabase.from('contracts').select(
+    'id, name, provider, type, amount, currency, frequency, is_active, end_date, auto_renews, start_date, billing_day, category_id, budget_mode, budget_category_id',
+  )
+  const { data } = await applyOwnerScope(q, ctx).order('name')
+  return data ?? []
+}
+
+/** Buchungskategorien mit Steuerrolle und Eltern (für Zuordnung und die Vererbung der Rolle). RLS begrenzt auf den Haushalt. */
+export async function getBuchungsKategorienFuerBudget(supabase: DB) {
+  const { data } = await supabase
+    .from('categories')
+    .select('id, name, type, icon, parent_id, tax_role')
+    .order('sort_order')
+    .order('name')
+  return data ?? []
 }
 
 // ─── Reports ──────────────────────────────────────────────────────────────────────────────

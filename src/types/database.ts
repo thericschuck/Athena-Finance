@@ -1033,6 +1033,7 @@ export type Database = {
       }
       budget_categories: {
         Row: {
+          category_id: string | null
           created_at: string
           icon: string | null
           id: string
@@ -1339,6 +1340,8 @@ export type Database = {
           amount: number
           auto_renews: boolean
           billing_day: number | null
+          budget_category_id: string | null
+          budget_mode: string
           category_id: string | null
           created_at: string
           currency: string
@@ -1363,6 +1366,8 @@ export type Database = {
           amount: number
           auto_renews?: boolean
           billing_day?: number | null
+          budget_category_id?: string | null
+          budget_mode?: string
           category_id?: string | null
           created_at?: string
           currency: string
@@ -1387,6 +1392,8 @@ export type Database = {
           amount?: number
           auto_renews?: boolean
           billing_day?: number | null
+          budget_category_id?: string | null
+          budget_mode?: string
           category_id?: string | null
           created_at?: string
           currency?: string

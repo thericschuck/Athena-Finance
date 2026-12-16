@@ -1,294 +1,288 @@
 'use client'
 
-import { useState, useActionState } from 'react'
-import { ChevronDown, ChevronRight, Plus, Pencil, Trash2, X, Check } from 'lucide-react'
+import Link from 'next/link'
+import { useActionState, useEffect, useState } from 'react'
+import { Check, ChevronDown, FileText, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import {
   createCategory, updateCategory, deleteCategory,
-  createItem,     updateItem,     deleteItem,
+  createItem, updateItem, deleteItem,
 } from '@/app/(dashboard)/finance/budget/actions'
-import type { BudgetCategory, BudgetItem } from '@/app/(dashboard)/finance/budget/page'
+import type { BudgetCategory, BudgetItem, BuchungsKategorieOption } from '@/app/(dashboard)/finance/budget/page'
+import { postenMonatlich, type Uebersicht, type VertragsEntscheidung } from '@/lib/budget/rechnen'
 import { TeilenSchalter } from '@/components/haushalt/TeilenSchalter'
+import { Button } from '@/components/ui/button'
 import { useFormat } from '@/lib/hooks/use-format'
 
-function monthlyItem(item: BudgetItem): number {
-  return (item.unit_price * item.quantity) / item.interval_days * 30
+type State = { error: string } | { success: true } | null
+
+const INTERVALLE = [
+  { tage: 1, label: 'täglich' },
+  { tage: 7, label: 'wöchentlich' },
+  { tage: 14, label: 'alle 2 Wochen' },
+  { tage: 30, label: 'monatlich' },
+  { tage: 91, label: 'vierteljährlich' },
+  { tage: 182, label: 'halbjährlich' },
+  { tage: 365, label: 'jährlich' },
+]
+const intervallText = (t: number) => INTERVALLE.find(i => i.tage === t)?.label ?? `alle ${t} Tage`
+
+const feld = 'h-9 w-full rounded-md border border-border bg-background px-2.5 text-sm focus:outline-none focus:ring-1 focus:ring-ring'
+
+/** Ruft `onDone` erst, wenn die Action erfolgreich war (der State ist direkt nach dispatch noch der alte). */
+function useNachErfolg(state: State, onDone: () => void) {
+  useEffect(() => {
+    if (state && 'success' in state) onDone()
+  }, [state, onDone])
 }
 
-// ── Inline number input ────────────────────────────────────────────────────────
-function Inp({ name, placeholder, defaultValue, step, required, className }: {
-  name: string; placeholder?: string; defaultValue?: string | number
-  step?: string; required?: boolean; className?: string
-}) {
+function Feld({ label, htmlFor, className, children }: { label: string; htmlFor: string; className?: string; children: React.ReactNode }) {
   return (
-    <input
-      name={name}
-      placeholder={placeholder}
-      defaultValue={defaultValue}
-      step={step}
-      required={required}
-      className={cn(
-        'h-8 rounded-md border border-border bg-background px-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring',
-        className
-      )}
-    />
+    <div className={className}>
+      <label htmlFor={htmlFor} className="mb-1 block text-[11px] font-medium text-muted-foreground">{label}</label>
+      {children}
+    </div>
   )
 }
 
-// ── Add/Edit Item inline row ───────────────────────────────────────────────────
-function ItemForm({
-  categoryId,
-  item,
-  onDone,
-}: {
-  categoryId: string
-  item?: BudgetItem
-  onDone: () => void
-}) {
-  const action = item ? updateItem : createItem
-  const [state, dispatch, pending] = useActionState(action, null)
+function Fehler({ state }: { state: State }) {
+  if (!state || !('error' in state)) return null
+  return <p className="w-full text-xs text-danger" role="alert">{state.error}</p>
+}
+
+// ── Buchungskategorie-Auswahl ───────────────────────────────────────────────────
+function BuchungsKategorieSelect({ id, defaultValue, optionen }: { id: string; defaultValue: string | null; optionen: BuchungsKategorieOption[] }) {
+  return (
+    <select id={id} name="category_id" defaultValue={defaultValue ?? ''} className={feld}>
+      <option value="">Automatisch (gleicher Name)</option>
+      {optionen.map(o => (
+        <option key={o.id} value={o.id}>{o.parentName ? `${o.parentName} › ` : ''}{o.name}</option>
+      ))}
+    </select>
+  )
+}
+
+// ── Posten-Formular ──────────────────────────────────────────────────────────────
+function ItemForm({ categoryId, item, onDone }: { categoryId: string; item?: BudgetItem; onDone: () => void }) {
+  const [state, dispatch, pending] = useActionState(item ? updateItem : createItem, null)
+  useNachErfolg(state, onDone)
+  const p = item?.id ?? `neu-${categoryId}`
+  const [tage, setTage] = useState(String(item?.interval_days ?? 30))
+  const preset = INTERVALLE.some(i => String(i.tage) === tage) ? tage : 'eigen'
 
   return (
-    <form
-      action={async (fd) => {
-        await dispatch(fd)
-        if (!('error' in (state ?? {}))) onDone()
-      }}
-      className="flex flex-wrap items-center gap-2 py-2 px-3 bg-muted/40 rounded-lg"
-    >
+    <form action={dispatch} className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-muted/30 p-3 sm:grid-cols-[2fr_1fr_1fr_1.4fr_2fr_auto]">
       {item && <input type="hidden" name="id" value={item.id} />}
       <input type="hidden" name="category_id" value={categoryId} />
-      <Inp name="name"          placeholder="Produkt"     defaultValue={item?.name}          className="w-36" required />
-      <Inp name="unit_price"    placeholder="Preis €"     defaultValue={item?.unit_price}    step="0.01" className="w-24" required />
-      <Inp name="quantity"      placeholder="Menge"       defaultValue={item?.quantity ?? 1} step="0.001" className="w-20" />
-      <Inp name="interval_days" placeholder="Tage"        defaultValue={item?.interval_days}  className="w-16" required />
-      <Inp name="notes"         placeholder="Notiz"       defaultValue={item?.notes ?? ''}   className="w-36" />
-      {'error' in (state ?? {}) && (
-        <span className="text-xs text-destructive w-full">{(state as {error:string}).error}</span>
-      )}
-      <button
-        type="submit"
-        disabled={pending}
-        aria-label="Speichern"
-        className="h-8 px-3 rounded-md bg-primary text-primary-foreground text-sm font-medium disabled:opacity-50"
-      >
-        <Check className="size-4" />
-      </button>
-      <button type="button" onClick={onDone} aria-label="Abbrechen" className="h-8 px-2 rounded-md text-muted-foreground hover:text-foreground">
-        <X className="size-4" />
-      </button>
+      <Feld label="Bezeichnung" htmlFor={`${p}-name`} className="col-span-2 sm:col-span-1">
+        <input id={`${p}-name`} name="name" defaultValue={item?.name} required className={feld} placeholder="z. B. Wocheneinkauf" autoFocus />
+      </Feld>
+      <Feld label="Preis €" htmlFor={`${p}-preis`}>
+        <input id={`${p}-preis`} name="unit_price" defaultValue={item?.unit_price} required inputMode="decimal" className={cn(feld, 'text-right tabular-nums')} placeholder="0,00" />
+      </Feld>
+      <Feld label="Menge" htmlFor={`${p}-menge`}>
+        <input id={`${p}-menge`} name="quantity" defaultValue={item?.quantity ?? 1} inputMode="decimal" className={cn(feld, 'text-right tabular-nums')} />
+      </Feld>
+      <Feld label="Intervall" htmlFor={`${p}-intervall`}>
+        <div className="flex gap-1.5">
+          <select
+            id={`${p}-intervall`}
+            value={preset}
+            onChange={e => e.target.value !== 'eigen' && setTage(e.target.value)}
+            className={feld}
+          >
+            {INTERVALLE.map(i => <option key={i.tage} value={i.tage}>{i.label}</option>)}
+            <option value="eigen">eigene Tage</option>
+          </select>
+          {preset === 'eigen' && (
+            <input
+              aria-label="Intervall in Tagen"
+              value={tage}
+              onChange={e => setTage(e.target.value)}
+              inputMode="numeric"
+              className={cn(feld, 'w-16 text-right tabular-nums')}
+            />
+          )}
+        </div>
+        <input type="hidden" name="interval_days" value={tage} />
+      </Feld>
+      <Feld label="Notiz" htmlFor={`${p}-notiz`} className="col-span-2 sm:col-span-1">
+        <input id={`${p}-notiz`} name="notes" defaultValue={item?.notes ?? ''} className={feld} placeholder="optional" />
+      </Feld>
+      <div className="col-span-2 flex items-end justify-end gap-1.5 sm:col-span-1">
+        <Button type="submit" size="icon" disabled={pending} aria-label="Speichern"><Check className="size-4" /></Button>
+        <Button type="button" size="icon" variant="ghost" onClick={onDone} aria-label="Abbrechen"><X className="size-4" /></Button>
+      </div>
+      <Fehler state={state} />
     </form>
   )
 }
 
-// ── Single item row ────────────────────────────────────────────────────────────
+// ── Posten-Zeile ─────────────────────────────────────────────────────────────────
 function ItemRow({ item, onEdit }: { item: BudgetItem; onEdit: () => void }) {
   const { fmtBetragEuro: fmt } = useFormat()
   const [deleting, setDeleting] = useState(false)
 
   async function handleDelete() {
     setDeleting(true)
-    try {
-      await deleteItem(item.id)
-    } finally {
-      setDeleting(false)
-    }
+    try { await deleteItem(item.id) } finally { setDeleting(false) }
   }
 
   return (
-    <tr className="group border-b border-border last:border-0">
-      <td className="py-2 px-3 text-sm">{item.name}</td>
-      <td className="py-2 px-3 text-sm tabular-nums text-right">{fmt(item.unit_price)}</td>
-      <td className="py-2 px-3 text-sm tabular-nums text-right">{item.quantity}</td>
-      <td className="py-2 px-3 text-sm tabular-nums text-right">{item.interval_days}d</td>
-      <td className="py-2 px-3 text-sm tabular-nums text-right font-medium">{fmt(monthlyItem(item))}</td>
-      <td className="py-2 px-3 text-xs text-muted-foreground max-w-32 truncate">{item.notes ?? ''}</td>
-      <td className="py-2 px-3">
-        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-          <button
-            onClick={onEdit}
-            aria-label="Produkt bearbeiten"
-            className="h-6 w-6 flex items-center justify-center rounded text-muted-foreground hover:text-foreground"
-          >
-            <Pencil className="size-3.5" />
-          </button>
-          <button
-            onClick={handleDelete}
-            disabled={deleting}
-            aria-label="Produkt löschen"
-            className="h-6 w-6 flex items-center justify-center rounded text-muted-foreground hover:text-destructive disabled:opacity-40"
-          >
-            <Trash2 className="size-3.5" />
-          </button>
-        </div>
-      </td>
-    </tr>
+    <li className="group/item flex items-center gap-3 px-4 py-2.5">
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm">{item.name}</p>
+        <p className="text-[11px] tabular-nums text-muted-foreground">
+          {item.quantity !== 1 && `${String(item.quantity).replace('.', ',')} × `}{fmt(item.unit_price)} · {intervallText(item.interval_days)}
+          {item.notes && <> · {item.notes}</>}
+        </p>
+      </div>
+      <span className="text-sm font-medium tabular-nums">{fmt(postenMonatlich(item))}</span>
+      <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/item:opacity-100 group-focus-within/item:opacity-100">
+        <Button variant="ghost" size="icon-xs" onClick={onEdit} aria-label={`${item.name} bearbeiten`}><Pencil /></Button>
+        <Button variant="ghost" size="icon-xs" onClick={handleDelete} disabled={deleting} aria-label={`${item.name} löschen`} className="hover:text-danger"><Trash2 /></Button>
+      </div>
+    </li>
   )
 }
 
-// ── Category card ──────────────────────────────────────────────────────────────
+// ── Kategorie-Formular (anlegen/bearbeiten) ─────────────────────────────────────
+function CategoryForm({
+  category, optionen, onDone,
+}: { category?: BudgetCategory; optionen: BuchungsKategorieOption[]; onDone: () => void }) {
+  const [state, dispatch, pending] = useActionState(category ? updateCategory : createCategory, null)
+  useNachErfolg(state, onDone)
+  const p = category?.id ?? 'neu-kat'
+  return (
+    <form action={dispatch} className="grid grid-cols-[4rem_1fr] gap-3 rounded-xl border border-dashed border-border bg-card p-4 sm:grid-cols-[4rem_1.4fr_1fr_1.6fr_auto]">
+      {category && <input type="hidden" name="id" value={category.id} />}
+      <input type="hidden" name="sort_order" value={category?.sort_order ?? 0} />
+      <Feld label="Icon" htmlFor={`${p}-icon`}>
+        <input id={`${p}-icon`} name="icon" defaultValue={category?.icon ?? ''} className={cn(feld, 'text-center')} placeholder="🛒" />
+      </Feld>
+      <Feld label="Name" htmlFor={`${p}-name`}>
+        <input id={`${p}-name`} name="name" defaultValue={category?.name} required className={feld} placeholder="z. B. Lebensmittel" autoFocus />
+      </Feld>
+      <Feld label="Limit / Monat (optional)" htmlFor={`${p}-limit`} className="col-span-2 sm:col-span-1">
+        <input id={`${p}-limit`} name="monthly_budget" defaultValue={category?.monthly_budget ?? ''} inputMode="decimal" className={cn(feld, 'text-right tabular-nums')} placeholder="—" />
+      </Feld>
+      <Feld label="Ist aus Buchungskategorie" htmlFor={`${p}-buchung`} className="col-span-2 sm:col-span-1">
+        <BuchungsKategorieSelect id={`${p}-buchung`} defaultValue={category?.category_id ?? null} optionen={optionen} />
+      </Feld>
+      <div className="col-span-2 flex items-end justify-end gap-1.5 sm:col-span-1">
+        <Button type="submit" size="sm" disabled={pending}>{category ? 'Speichern' : 'Anlegen'}</Button>
+        <Button type="button" size="sm" variant="ghost" onClick={onDone}>Abbrechen</Button>
+      </div>
+      <div className="col-span-full flex flex-wrap items-center gap-3">
+        <TeilenSchalter
+          defaultChecked={category?.shared ?? false}
+          unbekannt={category ? category.shared === undefined : false}
+          label="Mit Haushalt teilen"
+          hinweis=""
+        />
+        <Fehler state={state} />
+      </div>
+    </form>
+  )
+}
+
+// ── Kategorie-Karte ──────────────────────────────────────────────────────────────
 function CategoryCard({
-  category,
-  items,
+  category, items, vertraege, optionen, defaultOpen,
 }: {
   category: BudgetCategory
   items: BudgetItem[]
+  vertraege: VertragsEntscheidung[]
+  optionen: BuchungsKategorieOption[]
+  defaultOpen: boolean
 }) {
   const { fmtBetragEuro: fmt } = useFormat()
-  const [open,        setOpen]       = useState(false)
-  const [addingItem,  setAddingItem] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
+  const [addingItem, setAddingItem] = useState(false)
   const [editingItem, setEditingItem] = useState<string | null>(null)
-  const [editingCat,  setEditingCat] = useState(false)
+  const [editingCat, setEditingCat] = useState(false)
   const [deletingCat, setDeletingCat] = useState(false)
 
-  const [catState, catDispatch, catPending] = useActionState(updateCategory, null)
-
-  const total = items.reduce((s, i) => s + monthlyItem(i), 0)
-  const budget = category.monthly_budget
-  const delta = budget != null ? total - budget : null
+  const posten = items.reduce((s, i) => s + postenMonatlich(i), 0)
+  const vSumme = vertraege.reduce((s, v) => s + v.monatlich, 0)
+  const plan = posten + vSumme
+  const limit = category.monthly_budget != null && Number(category.monthly_budget) > 0 ? Number(category.monthly_budget) : null
+  const ueber = limit != null && plan > limit
+  const verknuepft = category.category_id ? optionen.find(o => o.id === category.category_id) : null
 
   async function handleDeleteCat() {
-    if (!confirm(`Kategorie "${category.name}" und alle Produkte löschen?`)) return
+    if (!confirm(`Kategorie „${category.name}“ und alle ihre Posten löschen? Zugeordnete Verträge bleiben erhalten.`)) return
     setDeletingCat(true)
-    await deleteCategory(category.id)
+    const r = await deleteCategory(category.id)
+    if (r.error) { setDeletingCat(false); alert(r.error) }
   }
 
+  if (editingCat) return <CategoryForm category={category} optionen={optionen} onDone={() => setEditingCat(false)} />
+
   return (
-    <div className="rounded-lg border border-border bg-card overflow-hidden">
-      {/* Header */}
-      {editingCat ? (
-        <form
-          action={async (fd) => {
-            await catDispatch(fd)
-            setEditingCat(false)
-          }}
-          className="flex flex-wrap items-center gap-2 p-3 bg-muted/40"
-        >
-          <input type="hidden" name="id" value={category.id} />
-          <input type="hidden" name="sort_order" value={category.sort_order} />
-          <Inp name="icon"           defaultValue={category.icon ?? ''}           placeholder="Icon" className="w-12" />
-          <Inp name="name"           defaultValue={category.name}                 placeholder="Name" className="w-36" required />
-          <Inp name="monthly_budget" defaultValue={category.monthly_budget ?? ''} placeholder="Ziel € (opt.)" step="0.01" className="w-28" />
-          <TeilenSchalter defaultChecked={category.shared ?? false} unbekannt={category.shared === undefined} label="Teilen" hinweis="" />
-          {'error' in (catState ?? {}) && (
-            <span className="text-xs text-destructive w-full">{(catState as {error:string}).error}</span>
-          )}
-          <button type="submit" disabled={catPending} aria-label="Speichern" className="h-8 px-3 rounded-md bg-primary text-primary-foreground text-sm">
-            <Check className="size-4" />
-          </button>
-          <button type="button" onClick={() => setEditingCat(false)} aria-label="Abbrechen" className="h-8 px-2 rounded-md text-muted-foreground hover:text-foreground">
-            <X className="size-4" />
-          </button>
-        </form>
-      ) : (
-        <div
-          role="button"
-          tabIndex={0}
-          className="flex items-center gap-3 px-4 py-3 cursor-pointer select-none hover:bg-muted/30 transition-colors"
+    <div className="group overflow-hidden rounded-xl border border-border bg-card">
+      <div className="flex items-center gap-3 px-4 py-3">
+        <button
+          type="button"
           onClick={() => setOpen(o => !o)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault()
-              setOpen(o => !o)
-            }
-          }}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 items-center gap-3 text-left"
         >
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-base">
-            {category.icon ?? '📦'}
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-lg" aria-hidden>{category.icon ?? '📦'}</span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-medium">{category.name}</span>
+            <span className="block truncate text-[11px] text-muted-foreground">
+              {items.length} Posten{vertraege.length > 0 && ` · ${vertraege.length} ${vertraege.length === 1 ? 'Vertrag' : 'Verträge'}`}
+              {' · '}Ist: {verknuepft ? verknuepft.name : 'automatisch'}
+            </span>
           </span>
-          <span className="flex-1 font-medium text-sm">{category.name}</span>
-          <span className="flex items-center gap-2 mr-2">
-            <span className="text-sm font-semibold tabular-nums">{fmt(total)}</span>
-            {budget != null && (
-              <span
-                className="text-xs tabular-nums"
-                style={{ color: delta! > 0 ? 'var(--chart-expense)' : 'var(--chart-income)' }}
-              >
-                Ziel: {fmt(budget)} ({delta! > 0 ? '+' : ''}{fmt(delta!)})
+          <span className="shrink-0 text-right">
+            <span className="block text-sm font-semibold tabular-nums">{fmt(plan)}</span>
+            {limit != null && (
+              <span className={cn('block text-[11px] tabular-nums', ueber ? 'text-danger' : 'text-muted-foreground')}>
+                Limit {fmt(limit)}
               </span>
             )}
           </span>
-          <div
-            className="flex items-center gap-1"
-            onClick={e => e.stopPropagation()}
-          >
-            <button
-              onClick={() => setEditingCat(true)}
-              aria-label="Kategorie bearbeiten"
-              className="h-6 w-6 flex items-center justify-center rounded text-muted-foreground hover:text-foreground opacity-0 group-hover:opacity-100"
-            >
-              <Pencil className="size-3.5" />
-            </button>
-            <button
-              onClick={handleDeleteCat}
-              disabled={deletingCat}
-              aria-label="Kategorie löschen"
-              className="h-6 w-6 flex items-center justify-center rounded text-muted-foreground hover:text-destructive disabled:opacity-40"
-            >
-              <Trash2 className="size-3.5" />
-            </button>
-          </div>
-          {open ? <ChevronDown className="size-4 text-muted-foreground shrink-0" /> : <ChevronRight className="size-4 text-muted-foreground shrink-0" />}
+          <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')} aria-hidden />
+        </button>
+        <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+          <Button variant="ghost" size="icon-xs" onClick={() => setEditingCat(true)} aria-label={`${category.name} bearbeiten`}><Pencil /></Button>
+          <Button variant="ghost" size="icon-xs" onClick={handleDeleteCat} disabled={deletingCat} aria-label={`${category.name} löschen`} className="hover:text-danger"><Trash2 /></Button>
         </div>
-      )}
+      </div>
 
-      {/* Items */}
       {open && (
         <div className="border-t border-border">
-          {items.length > 0 && (
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b border-border bg-muted/30">
-                    <th className="py-2 px-3 text-left text-xs font-medium text-muted-foreground">Produkt</th>
-                    <th className="py-2 px-3 text-right text-xs font-medium text-muted-foreground">Preis</th>
-                    <th className="py-2 px-3 text-right text-xs font-medium text-muted-foreground">Menge</th>
-                    <th className="py-2 px-3 text-right text-xs font-medium text-muted-foreground">Intervall</th>
-                    <th className="py-2 px-3 text-right text-xs font-medium text-muted-foreground">/ Monat</th>
-                    <th className="py-2 px-3 text-left text-xs font-medium text-muted-foreground">Notiz</th>
-                    <th className="py-2 px-3 w-16" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map(item =>
-                    editingItem === item.id ? (
-                      <tr key={item.id}>
-                        <td colSpan={7} className="p-2">
-                          <ItemForm
-                            categoryId={category.id}
-                            item={item}
-                            onDone={() => setEditingItem(null)}
-                          />
-                        </td>
-                      </tr>
-                    ) : (
-                      <ItemRow
-                        key={item.id}
-                        item={item}
-                        onEdit={() => setEditingItem(item.id)}
-                      />
-                    )
-                  )}
-                </tbody>
-              </table>
-            </div>
+          {(items.length > 0 || vertraege.length > 0) && (
+            <ul className="divide-y divide-border">
+              {vertraege.map(v => (
+                <li key={v.vertrag.id} className="flex items-center gap-3 bg-muted/20 px-4 py-2.5">
+                  <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                  <Link href={`/finance/contracts/${v.vertrag.id}`} className="min-w-0 flex-1 truncate text-sm hover:underline">{v.vertrag.name}</Link>
+                  <span className="rounded bg-muted px-1.5 py-px text-[11px] text-muted-foreground">Vertrag</span>
+                  <span className="text-sm font-medium tabular-nums">{fmt(v.monatlich)}</span>
+                  <span className="w-[52px]" aria-hidden />
+                </li>
+              ))}
+              {items.map(item =>
+                editingItem === item.id ? (
+                  <li key={item.id} className="p-2">
+                    <ItemForm categoryId={category.id} item={item} onDone={() => setEditingItem(null)} />
+                  </li>
+                ) : (
+                  <ItemRow key={item.id} item={item} onEdit={() => setEditingItem(item.id)} />
+                ),
+              )}
+            </ul>
           )}
-
-          {/* Add item row */}
-          <div className="p-3">
+          <div className={cn('p-3', (items.length > 0 || vertraege.length > 0) && 'border-t border-border')}>
             {addingItem ? (
-              <ItemForm
-                categoryId={category.id}
-                onDone={() => setAddingItem(false)}
-              />
+              <ItemForm categoryId={category.id} onDone={() => setAddingItem(false)} />
             ) : (
-              <button
-                onClick={() => setAddingItem(true)}
-                className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors"
-              >
-                <Plus className="size-4" />
-                Produkt hinzufügen
-              </button>
+              <Button variant="ghost" size="sm" onClick={() => setAddingItem(true)} className="text-muted-foreground">
+                <Plus /> Posten hinzufügen
+              </Button>
             )}
           </div>
         </div>
@@ -297,62 +291,45 @@ function CategoryCard({
   )
 }
 
-// ── Add Category form ──────────────────────────────────────────────────────────
-function AddCategoryForm({ onDone }: { onDone: () => void }) {
-  const [state, dispatch, pending] = useActionState(createCategory, null)
-
-  return (
-    <form
-      action={async (fd) => {
-        await dispatch(fd)
-        if (!('error' in (state ?? {}))) onDone()
-      }}
-      className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-border p-3"
-    >
-      <Inp name="icon"           placeholder="Icon (Emoji)" className="w-20" />
-      <Inp name="name"           placeholder="Kategoriename"  className="w-40" required />
-      <Inp name="monthly_budget" placeholder="Budget-Ziel (opt.)" step="0.01" className="w-36" />
-      <TeilenSchalter label="Mit Haushalt teilen" hinweis="" />
-      {'error' in (state ?? {}) && (
-        <span className="text-xs text-destructive w-full">{(state as {error:string}).error}</span>
-      )}
-      <button
-        type="submit"
-        disabled={pending}
-        className="h-8 px-3 rounded-md bg-primary text-primary-foreground text-sm font-medium disabled:opacity-50"
-      >
-        Kategorie anlegen
-      </button>
-      <button type="button" onClick={onDone} className="h-8 px-2 rounded-md text-muted-foreground hover:text-foreground text-sm">
-        Abbrechen
-      </button>
-    </form>
-  )
-}
-
-// ── Main Tab ───────────────────────────────────────────────────────────────────
-export function KategorienTab({ categories, items }: { categories: BudgetCategory[]; items: BudgetItem[] }) {
+// ── Tab ──────────────────────────────────────────────────────────────────────────
+export function KategorienTab({
+  categories, items, uebersicht, ausgabenKategorien,
+}: {
+  categories: BudgetCategory[]
+  items: BudgetItem[]
+  uebersicht: Uebersicht
+  ausgabenKategorien: BuchungsKategorieOption[]
+}) {
   const [addingCat, setAddingCat] = useState(false)
-
-  const itemsByCategory = (catId: string) => items.filter(i => i.category_id === catId)
+  const vertraegeVon = (id: string) =>
+    uebersicht.vertraege.filter(v => v.zaehlt && v.art === 'fix' && v.vertrag.budget_category_id === id)
 
   return (
     <div className="space-y-3">
-      {categories.map(cat => (
-        <div key={cat.id} className="group">
-          <CategoryCard category={cat} items={itemsByCategory(cat.id)} />
-        </div>
+      <p className="text-xs text-muted-foreground">
+        Posten sind variable Kosten (Preis × Menge pro Intervall, auf 30 Tage gerechnet). Verträge ordnest du unter
+        „Fixkosten & Verträge“ einer Kategorie zu. Die Buchungskategorie liefert das Ist — inklusive Unterkategorien.
+      </p>
+      {categories.map((cat, i) => (
+        <CategoryCard
+          key={cat.id}
+          category={cat}
+          items={items.filter(it => it.category_id === cat.id)}
+          vertraege={vertraegeVon(cat.id)}
+          optionen={ausgabenKategorien}
+          defaultOpen={categories.length <= 3 || i === 0}
+        />
       ))}
 
       {addingCat ? (
-        <AddCategoryForm onDone={() => setAddingCat(false)} />
+        <CategoryForm optionen={ausgabenKategorien} onDone={() => setAddingCat(false)} />
       ) : (
         <button
+          type="button"
           onClick={() => setAddingCat(true)}
-          className="flex items-center gap-2 w-full rounded-lg border border-dashed border-border px-4 py-3 text-sm text-muted-foreground hover:text-foreground hover:border-border/80 transition-colors"
+          className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-border px-4 py-3 text-sm text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
         >
-          <Plus className="size-4" />
-          Neue Kategorie
+          <Plus className="size-4" /> Neue Kategorie
         </button>
       )}
     </div>

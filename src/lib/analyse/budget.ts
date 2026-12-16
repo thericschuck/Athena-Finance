@@ -34,6 +34,8 @@ export interface BudgetKategorie {
   name: string
   icon: string | null
   monatsBudget: number | null
+  /** Explizit verknüpfte Buchungskategorie (budget_categories.category_id); gewinnt vor dem Namen. */
+  kategorieId?: string | null
 }
 
 export interface BudgetPosten {
@@ -195,7 +197,8 @@ export function berechneBudget(e: BudgetEingabe): BudgetErgebnis {
   for (const b of e.budgets) {
     // Ohne Budgetbetrag gibt es nichts zu vergleichen.
     if (b.monatsBudget == null || !(b.monatsBudget > 0)) continue
-    const kat = ordneZu(b.name, e.kategorien)
+    const explizit = b.kategorieId && e.kategorien.some(k => k.id === b.kategorieId) ? b.kategorieId : null
+    const kat = explizit ?? ordneZu(b.name, e.kategorien)
     if (!kat) { offen.push(b); continue }
     zeilen.push(zeile(b.id, b.name, b.icon, kat, b.monatsBudget * monate, istVon(imFenster, kat)))
     sollMonat += b.monatsBudget

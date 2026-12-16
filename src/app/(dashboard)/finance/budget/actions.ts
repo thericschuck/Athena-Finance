@@ -16,6 +16,8 @@ const categorySchema = z.object({
   icon: optText(32),
   monthly_budget: optMoneyField('Monatsbudget ist ungültig'),
   sort_order: optIntField('Reihenfolge ist ungültig').transform(v => v ?? 0),
+  // Buchungskategorie fuer das Ist; leer = Zuordnung ueber den Namen. Jedes Kategorie-Formular sendet das Feld mit.
+  category_id: optUuid('Buchungskategorie ist ungültig'),
 })
 const updateCategorySchema = categorySchema.extend({ id: idField() })
 
@@ -163,6 +165,38 @@ export async function upsertIncomeTarget(_prev: State, formData: FormData): Prom
   if (error) return { error: error.message }
   revalidatePath(PATH)
   return { success: true }
+}
+
+// ── Verträge im Budget ─────────────────────────────────────────────────────────
+
+const vertragBudgetSchema = z.object({
+  id: uuid,
+  budget_mode: z.enum(['auto', 'include', 'exclude']).optional(),
+  // undefined = unveraendert, null = keine Budgetkategorie
+  budget_category_id: uuid.nullable().optional(),
+})
+
+/**
+ * Schaltet einen Vertrag ins/aus dem Budget bzw. ordnet ihn einer Budgetkategorie zu. Vertraege sind Haushaltsdaten
+ * (RLS begrenzt), daher wie bei den Budget-Kategorien kein user_id-Filter. Aendert NUR die beiden Budget-Spalten.
+ */
+export async function setVertragBudget(input: {
+  id: string
+  budget_mode?: 'auto' | 'include' | 'exclude'
+  budget_category_id?: string | null
+}): Promise<{ error?: string }> {
+  const { supabase, user } = await getAuthUser()
+  if (!user) return { error: 'Nicht eingeloggt' }
+  const p = parseInput(vertragBudgetSchema, input)
+  if (!p.ok) return { error: issueMessage(p) }
+  const { id, ...felder } = p.data
+  if (felder.budget_mode === undefined && felder.budget_category_id === undefined) return {}
+
+  const { error } = await requireRows(supabase.from('contracts').update(felder).eq('id', id))
+  if (error) return { error: error.message }
+  revalidatePath(PATH)
+  revalidatePath('/finance/contracts')
+  return {}
 }
 
 // ── Seed ───────────────────────────────────────────────────────────────────────
