@@ -7,13 +7,19 @@ import { lies } from '@/lib/data/lies'
 type DB = SupabaseClient<Database>
 
 /** Spalten, die Konten-Liste, Detailseite und Konto-Formulare tatsächlich lesen. */
-const ACCOUNT_COLUMNS = 'id, name, type, institution, currency, color, iban, bank_iban, is_active, sort_order, shared'
+const ACCOUNT_COLUMNS =
+  'id, name, type, institution, currency, color, iban, bank_iban, is_active, sort_order, shared, closed_at, successor_account_id'
 
 /** Konto für Anzeige und Bearbeiten-Dialog (ohne user_id/Zeitstempel/sort_order). */
 export type AccountRow = Pick<
   Database['public']['Tables']['accounts']['Row'],
   'id' | 'name' | 'type' | 'institution' | 'currency' | 'color' | 'iban' | 'bank_iban' | 'is_active' | 'sort_order'
-> & { shared?: boolean }
+> & {
+  shared?: boolean
+  /** Schliessdatum (YYYY-MM-DD, erster Tag ohne Konto) oder null; siehe docs/konto-lebenszyklus.md. */
+  closed_at?: string | null
+  successor_account_id?: string | null
+}
 
 /** Auswahl-Konto (Verträge): id + name. */
 export type AccountNameRow = { id: string; name: string }
@@ -86,7 +92,8 @@ export async function getManualBalanceSums(supabase: DB, ctx: ScopeContext) {
 
 /** Gebuchter Bank-Saldo je IBAN (FinTS-Sync). Pro Request einmal (React `cache()`, siehe getAccounts); Ergebnis nicht veraendern. */
 export const getBankBalances = cache(async (supabase: DB, ctx: ScopeContext) => {
-  const q = supabase.from('bank_balance').select('account_iban, booked_balance, fetched_at')
+  // bank_label: aus welcher Bankverbindung die Zeile stammt (Erkennung "Bank liefert das Konto nicht mehr").
+  const q = supabase.from('bank_balance').select('account_iban, booked_balance, fetched_at, bank_label')
   // bank_balance hat keine account_id: Scope ueber die IBANs der Scope-Konten (ctx.ibans, normalisiert wie die Spalte).
   const { data } = await q.in('account_iban', ctx.ibans)
   return data ?? []

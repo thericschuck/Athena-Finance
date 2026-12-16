@@ -53,7 +53,7 @@ export async function ladeKontenSeite(supabase: DB, ctx: ScopeContext, period: P
   )
 
   const bankByIban = new Map<string, BankInfo>(
-    bank.map((b) => [b.account_iban, { gebucht: Number(b.booked_balance), fetchedAt: b.fetched_at }]),
+    bank.map((b) => [b.account_iban, { gebucht: Number(b.booked_balance), fetchedAt: b.fetched_at, bankLabel: b.bank_label }]),
   )
   const salden = computeAccountBalances(
     konten,

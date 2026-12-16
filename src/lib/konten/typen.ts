@@ -51,6 +51,15 @@ export interface KontoZeile {
   verlauf: KontoVerlauf | null
   /** Veränderung über den Zeitraum (letzter − erster Wert des Verlaufs). */
   delta: number | null
+  /** Geschlossen ab diesem Tag (YYYY-MM-DD, erster Tag ohne Konto); `null` = offen. */
+  geschlossenAm: string | null
+  /** Nachfolgekonto nach einer Schließung (nur wenn es im Scope sichtbar ist). */
+  nachfolger: { id: string; name: string } | null
+  /**
+   * Aktives Bankkonto, das die Bank beim letzten Abruf derselben Verbindung NICHT mehr geliefert hat
+   * (vermutlich geschlossen). ISO-Zeitpunkt des letzten Abrufs, in dem es noch dabei war; sonst `null`.
+   */
+  fehltBeiBankSeit: string | null
 }
 
 export interface KontenGruppe {
@@ -75,6 +84,7 @@ export interface KontenKennzahlen {
   /** Summe der Zeitraum-Veränderungen der aktiven EUR-Konten; `null` ohne jede Historie. */
   delta: number | null
   anzahlAktiv: number
+  /** Inaktive und geschlossene Konten (Archiv). */
   anzahlInaktiv: number
   /** Aktive Konten in anderer Währung als EUR (nicht in den Summen). */
   fremdwaehrung: number

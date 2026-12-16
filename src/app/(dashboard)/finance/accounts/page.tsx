@@ -92,7 +92,7 @@ export default async function AccountsPage({
                       scroll={false}
                       className="inline-flex h-10 items-center rounded-full border border-border px-3 text-xs text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground sm:h-8"
                     >
-                      {mitInaktiven ? 'Inaktive ausblenden' : `Inaktive (${kennzahlen.anzahlInaktiv})`}
+                      {mitInaktiven ? 'Archiv ausblenden' : `Archiv (${kennzahlen.anzahlInaktiv})`}
                     </Link>
                   </div>
                 )}

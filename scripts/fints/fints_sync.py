@@ -314,6 +314,120 @@ def get_bank_profiles():
     return profiles
 
 
+# Bank messages of the current FinTS run (reset per bank login by watch_bank_messages). A plain module
+# global is enough: every caller handles exactly one login at a time.
+BANK_MESSAGES = []
+
+# Codes that only say "all fine" or describe the normal SCA flow; they would bury the real reason.
+_ROUTINE_CODES = {"3050", "3060", "3076", "3920", "3955", "3956"}
+
+
+def watch_bank_messages(client):
+    """Records every warning/error code (3xxx/9xxx) the bank sends, including the dialog init.
+    python-fints logs nothing during the init (internal_send=True) and turns many failures into a bare
+    FinTSDialogInitError("Authentication data wrong?") - without this, the bank's own reason is lost."""
+    BANK_MESSAGES.clear()
+    original = client._process_response
+
+    def recording(dialog, segment, response):
+        code = str(getattr(response, "code", "") or "")
+        if code[:1] in ("3", "9") and code not in _ROUTINE_CODES:
+            entry = f"{code} {str(getattr(response, 'text', '') or '').strip()}".strip()
+            if entry not in BANK_MESSAGES:
+                BANK_MESSAGES.append(entry)
+        return original(dialog, segment, response)
+
+    client._process_response = recording
+
+
+def pin_rejected_text():
+    """The PIN error with the bank's own codes: 9931/9942 (PIN/Kennung falsch, gesperrt) need different action."""
+    base = "PIN oder Benutzerkennung wurden von der Bank abgelehnt."
+    return f"{base} Bank meldet: {'; '.join(BANK_MESSAGES[-5:])}" if BANK_MESSAGES else base
+
+
+def describe_fints_error(exc):
+    """'<Typ>: <Text> | Ursache: ... | Bank meldet: 9931 ...' - the cause chain plus the bank's codes."""
+    parts = [f"{type(exc).__name__}: {exc}"]
+    cause, depth = exc.__cause__ or exc.__context__, 0
+    while cause is not None and depth < 3:
+        parts.append(f"Ursache: {type(cause).__name__}: {cause}")
+        cause, depth = cause.__cause__ or cause.__context__, depth + 1
+    if BANK_MESSAGES:
+        parts.append("Bank meldet: " + "; ".join(BANK_MESSAGES[-5:]))
+    return " | ".join(parts)
+
+
+def choose_tan_medium(media, wanted, current):
+    """Pure choice of the TAN medium name from the bank's list (HKTAB).
+    media: [(name, status_code)] with status '1' = aktiv. wanted: name from bank_connections.tan_medium,
+    current: name restored from the client state. Returns (name or None, error or None).
+    Order: an exact (case-insensitive) match of wanted, then of current; then the only active medium;
+    then the only medium at all. Several candidates and no match -> error listing the names, so the user
+    can enter the exact one (a free text like "pushTAN" is NOT a device name)."""
+    names = [n for n, _ in media if n]
+    if not names:
+        return (wanted or None), None
+    for cand in (wanted, current):
+        if cand:
+            hit = next((n for n in names if n.casefold() == cand.strip().casefold()), None)
+            if hit:
+                return hit, None
+    active = [n for n, s in media if n and s == "1"]
+    if len(active) == 1:
+        return active[0], None
+    if len(names) == 1:
+        return names[0], None
+    shown = ", ".join(f"\u201e{n}\u201c" for n in (active or names))
+    hint = f" (\u201e{wanted}\u201c ist keins davon)" if wanted else ""
+    return None, (f"Die Bank verlangt den Namen des TAN-Ger\u00e4ts{hint}. Bitte in den Einstellungen bei der "
+                  f"Bankverbindung als TAN-Medium eintragen: {shown}")
+
+
+def resolve_tan_medium(client, wanted, log):
+    """Sets client.selected_tan_medium to the device name the bank expects.
+    Banks like the Sparkasse (pushTAN 2.0: description_required=MUST, several media) reject the dialog
+    with 9010 if the HKTAN medium name is missing or wrong. Only when the bank requires a medium, the
+    list is fetched once with HKTAB (no TAN needed). A failure of the HKTAB lookup falls back to the
+    configured name. Raises when the bank refuses the TAN-mechanism dialog, RuntimeError when the choice is ambiguous."""
+    wanted = (wanted or "").strip()
+    current = client.selected_tan_medium
+    # No try around this: if the bank refuses this first dialog, continuing only hides the reason. python-fints
+    # then holds a blocked PIN ("Refusing to use PIN after block") or the one-step mechanism 999, which the
+    # main dialog cannot leave ("Cannot change TAN mechanism with a standing dialog") - both surface there
+    # as a bare FinTSDialogInitError("Authentication data wrong?").
+    if not client.get_current_tan_mechanism():
+        client.fetch_tan_mechanisms()
+    try:
+        required = client.is_tan_media_required()
+    except Exception as exc:  # noqa: BLE001 - lookup is best effort
+        log(f"TAN-Verfahren nicht ermittelbar ({type(exc).__name__}), nutze eingetragenes TAN-Medium.")
+        required = None
+    if required is False:
+        return
+    if required is None:
+        if wanted:
+            client.selected_tan_medium = wanted
+        return
+    try:
+        _usage, media_list = client.get_tan_media()
+        media = [(getattr(m, "tan_medium_name", None),
+                  str(getattr(getattr(m, "status", None), "value", getattr(m, "status", "")) or ""))
+                 for m in media_list]
+    except Exception as exc:  # noqa: BLE001
+        log(f"TAN-Medien nicht abrufbar ({type(exc).__name__}), nutze eingetragenes TAN-Medium.")
+        if wanted:
+            client.selected_tan_medium = wanted
+        return
+    name, error = choose_tan_medium(media, wanted, current)
+    if error:
+        raise RuntimeError(error)
+    if name:
+        if name != wanted:
+            log(f"TAN-Medium automatisch gew\u00e4hlt: \u201e{name}\u201c.")
+        client.selected_tan_medium = name
+
+
 def get_injected_profiles(raw):
     """Profiles passed by the Node side (src/lib/fints/sidecar.ts) as a JSON list of
     {label,url,blz,user,pin,product_id,extra_accounts}. Never logged."""
@@ -334,6 +448,7 @@ def get_injected_profiles(raw):
             "url": url, "blz": blz, "user": user, "pin": pin,
             "product_id": (str(item.get("product_id") or "").strip()) or None,
             "extra_accounts": [str(a) for a in (item.get("extra_accounts") or [])],
+            "tan_medium": (str(item.get("tan_medium") or "").strip()) or None,
         })
     if not profiles:
         fail("config", "Keine gültige Bankverbindung übergeben")
@@ -684,6 +799,9 @@ def sync_one_bank(profile, start_date, end_date, args, client_classes, prev_stat
         product_id=profile["product_id"],
         from_data=from_data,
     )
+    # TAN medium (pushTAN device name): checked against the bank's list, see resolve_tan_medium.
+    watch_bank_messages(client)
+    resolve_tan_medium(client, profile.get("tan_medium"), lambda m: log(f"[fints] [{label}] {m}"))
 
     with client:
         # 1) Strong customer authentication at dialog init (this is where Atruvia /
@@ -1087,7 +1205,7 @@ def main():
             sca_required.append(label)
             warnings.append(msg)
         except FinTSClientPINError:
-            msg = f"{label}: PIN/Zugangsdaten wurden von der Bank abgelehnt."
+            msg = f"{label}: {pin_rejected_text()}"
             log(f"[fints] {msg}")
             warnings.append(msg)
         except RuntimeError as exc:
@@ -1095,7 +1213,7 @@ def main():
             log(f"[fints] {msg}")
             warnings.append(msg)
         except Exception as exc:  # noqa: BLE001
-            msg = f"{label}: {type(exc).__name__}: {exc}"
+            msg = f"{label}: {describe_fints_error(exc)}"
             log(f"[fints] {msg}")
             warnings.append(msg)
 

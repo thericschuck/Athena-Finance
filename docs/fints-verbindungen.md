@@ -74,6 +74,12 @@ sie nutzt jetzt `resolveConnectionsForUser` (ohne Verbindung und ohne Env-Nutzer
 Nicht angefasst (anderer Agent / separat): `src/lib/assistant/actions/bank.ts:25` (Paket D), `src/lib/waitlist.ts`, verwaiste Route `src/app/api/cron/bank-sync/route.ts`
 (läuft weiter als Single-Tenant mit `BANK_SYNC_USER_ID`; sie wird von `vercel.json` nicht aufgerufen).
 
+### Verbindung testen (seit 2026-12-15)
+Knopf „Testen“ je Verbindung in den Einstellungen -> `POST /api/bank/connections/[id]/test` -> `src/lib/fints/connection-test.ts`. Importiert nichts.
+1. **Bankserver & BLZ** (`src/lib/fints/server-check.ts`): anonymer FinTS-Dialog (Kunden-ID 9999999999, nur BLZ + `FINTS_PRODUCT_ID`), läuft in Node für beide Laufzeiten. Kein PIN, kein Sperrrisiko. Bei 9xxx wird der spezifische HIRMS-Code gezeigt (nicht der Sammelcode 9050). Scheitert die Stufe, läuft Stufe 2 nicht: ein Tippfehler in BLZ/URL kostet nie einen PIN-Versuch.
+2. **Anmeldung & Konten**: Cloud `api/bank-sync.py?user=<id>&test=<connection_id>` (`test_profile`: Login, `resolve_tan_medium`, `get_sepa_accounts`, IBANs maskiert); lokal Sidecar mit `--no-txns`. Freigabe in der App ist erlaubt (jemand schaut zu). Der Client-State wird gespeichert (eine Freigabe im Test spart sie dem nächsten Sync).
+Ergebnis: `last_error` wird gesetzt bzw. geleert, `last_sync_at` bleibt unberührt.
+
 ## 2. Threat Model
 
 | Bedrohung | Maßnahme / Restrisiko |
@@ -114,7 +120,7 @@ Bis dahin ändert sich nichts: Eric hat keine Zeile in `bank_connections`, der E
 - `fints_client_state` ist weiter owner-only; ein Nutzer, der eine Verbindung löscht, behält seinen State (harmlos, kein Geheimnis).
 
 ## 5. Nicht abgedeckt / offen
-- `tan_medium` wird gespeichert und angezeigt, aber noch nicht an python-fints durchgereicht (heutiges Verhalten: Standard-TAN-Verfahren der Bank, Direktfreigabe).
+- TAN-Medium (seit 2026-12-15, `resolve_tan_medium`/`choose_tan_medium` in `api/bank-sync.py` und `scripts/fints/fints_sync.py`): Verlangt die Bank für ihr TAN-Verfahren einen Mediennamen (BPD `description_required = MUST` und mehrere Medien, z. B. Sparkasse „pushTAN 2.0“), fragt der Sync die Geräteliste per HKTAB ab (ohne TAN) und wählt: eingetragener Name (Groß/Klein egal) > Name aus dem Client-State > einziges aktives Gerät > einziges Gerät. Mehrdeutig → Fehler mit den Gerätenamen in `last_error`. Ohne diese Angabe lehnt die Sparkasse den Dialog mit 9010 ab (python-fints meldet dann irreführend „could not fetch BPD“). Banken ohne Pflicht (Raiba/Atruvia SecureGo plus: `description_required = 0`) sind nicht betroffen, es gibt dort keinen Zusatzdialog. Ein freier Text wie „pushTAN“ ist KEIN Gerätename.
 - Zusätzliche Env-Banken `FINTS_BANK2_*` und deren `EXTRA_ACCOUNTS` werden nur ohne eigene Verbindungen gelesen (lokaler Sidecar); die Python-Function kannte sie nie.
 - Benutzerkennung ist nicht änderbar (bestimmt den `bank_key`); dafür löschen und neu anlegen.
 - Keine automatische Schlüsselrotation (siehe oben).

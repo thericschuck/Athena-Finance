@@ -142,6 +142,7 @@ export function profilesToEnvJson(profiles: BankCredentials[], env: NodeJS.Proce
     pin: p.pin,
     product_id: env.FINTS_PRODUCT_ID?.trim() || null,
     extra_accounts: envConn && envConn.bankKey === p.bankKey ? extra : [],
+    tan_medium: p.tanMedium?.trim() || null,
   })))
 }
 

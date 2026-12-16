@@ -317,6 +317,120 @@ def env_profile():
     }
 
 
+# Bank messages of the current FinTS run (reset per bank login by watch_bank_messages). A plain module
+# global is enough: every caller handles exactly one login at a time.
+BANK_MESSAGES = []
+
+# Codes that only say "all fine" or describe the normal SCA flow; they would bury the real reason.
+_ROUTINE_CODES = {"3050", "3060", "3076", "3920", "3955", "3956"}
+
+
+def watch_bank_messages(client):
+    """Records every warning/error code (3xxx/9xxx) the bank sends, including the dialog init.
+    python-fints logs nothing during the init (internal_send=True) and turns many failures into a bare
+    FinTSDialogInitError("Authentication data wrong?") - without this, the bank's own reason is lost."""
+    BANK_MESSAGES.clear()
+    original = client._process_response
+
+    def recording(dialog, segment, response):
+        code = str(getattr(response, "code", "") or "")
+        if code[:1] in ("3", "9") and code not in _ROUTINE_CODES:
+            entry = f"{code} {str(getattr(response, 'text', '') or '').strip()}".strip()
+            if entry not in BANK_MESSAGES:
+                BANK_MESSAGES.append(entry)
+        return original(dialog, segment, response)
+
+    client._process_response = recording
+
+
+def pin_rejected_text():
+    """The PIN error with the bank's own codes: 9931/9942 (PIN/Kennung falsch, gesperrt) need different action."""
+    base = "PIN oder Benutzerkennung wurden von der Bank abgelehnt."
+    return f"{base} Bank meldet: {'; '.join(BANK_MESSAGES[-5:])}" if BANK_MESSAGES else base
+
+
+def describe_fints_error(exc):
+    """'<Typ>: <Text> | Ursache: ... | Bank meldet: 9931 ...' - the cause chain plus the bank's codes."""
+    parts = [f"{type(exc).__name__}: {exc}"]
+    cause, depth = exc.__cause__ or exc.__context__, 0
+    while cause is not None and depth < 3:
+        parts.append(f"Ursache: {type(cause).__name__}: {cause}")
+        cause, depth = cause.__cause__ or cause.__context__, depth + 1
+    if BANK_MESSAGES:
+        parts.append("Bank meldet: " + "; ".join(BANK_MESSAGES[-5:]))
+    return " | ".join(parts)
+
+
+def choose_tan_medium(media, wanted, current):
+    """Pure choice of the TAN medium name from the bank's list (HKTAB).
+    media: [(name, status_code)] with status '1' = aktiv. wanted: name from bank_connections.tan_medium,
+    current: name restored from the client state. Returns (name or None, error or None).
+    Order: an exact (case-insensitive) match of wanted, then of current; then the only active medium;
+    then the only medium at all. Several candidates and no match -> error listing the names, so the user
+    can enter the exact one (a free text like "pushTAN" is NOT a device name)."""
+    names = [n for n, _ in media if n]
+    if not names:
+        return (wanted or None), None
+    for cand in (wanted, current):
+        if cand:
+            hit = next((n for n in names if n.casefold() == cand.strip().casefold()), None)
+            if hit:
+                return hit, None
+    active = [n for n, s in media if n and s == "1"]
+    if len(active) == 1:
+        return active[0], None
+    if len(names) == 1:
+        return names[0], None
+    shown = ", ".join(f"\u201e{n}\u201c" for n in (active or names))
+    hint = f" (\u201e{wanted}\u201c ist keins davon)" if wanted else ""
+    return None, (f"Die Bank verlangt den Namen des TAN-Ger\u00e4ts{hint}. Bitte in den Einstellungen bei der "
+                  f"Bankverbindung als TAN-Medium eintragen: {shown}")
+
+
+def resolve_tan_medium(client, wanted, log):
+    """Sets client.selected_tan_medium to the device name the bank expects.
+    Banks like the Sparkasse (pushTAN 2.0: description_required=MUST, several media) reject the dialog
+    with 9010 if the HKTAN medium name is missing or wrong. Only when the bank requires a medium, the
+    list is fetched once with HKTAB (no TAN needed). A failure of the HKTAB lookup falls back to the
+    configured name. Raises when the bank refuses the TAN-mechanism dialog, RuntimeError when the choice is ambiguous."""
+    wanted = (wanted or "").strip()
+    current = client.selected_tan_medium
+    # No try around this: if the bank refuses this first dialog, continuing only hides the reason. python-fints
+    # then holds a blocked PIN ("Refusing to use PIN after block") or the one-step mechanism 999, which the
+    # main dialog cannot leave ("Cannot change TAN mechanism with a standing dialog") - both surface there
+    # as a bare FinTSDialogInitError("Authentication data wrong?").
+    if not client.get_current_tan_mechanism():
+        client.fetch_tan_mechanisms()
+    try:
+        required = client.is_tan_media_required()
+    except Exception as exc:  # noqa: BLE001 - lookup is best effort
+        log(f"TAN-Verfahren nicht ermittelbar ({type(exc).__name__}), nutze eingetragenes TAN-Medium.")
+        required = None
+    if required is False:
+        return
+    if required is None:
+        if wanted:
+            client.selected_tan_medium = wanted
+        return
+    try:
+        _usage, media_list = client.get_tan_media()
+        media = [(getattr(m, "tan_medium_name", None),
+                  str(getattr(getattr(m, "status", None), "value", getattr(m, "status", "")) or ""))
+                 for m in media_list]
+    except Exception as exc:  # noqa: BLE001
+        log(f"TAN-Medien nicht abrufbar ({type(exc).__name__}), nutze eingetragenes TAN-Medium.")
+        if wanted:
+            client.selected_tan_medium = wanted
+        return
+    name, error = choose_tan_medium(media, wanted, current)
+    if error:
+        raise RuntimeError(error)
+    if name:
+        if name != wanted:
+            log(f"TAN-Medium automatisch gew\u00e4hlt: \u201e{name}\u201c.")
+        client.selected_tan_medium = name
+
+
 def load_db_profiles(base_url, user_id=None):
     """Decrypted connections from bank_connections as {user_id: [profile, ...]}.
     A missing table (migration not applied yet) counts as 'no connections'; any other
@@ -468,6 +582,8 @@ def sync_profile(profile, supabase_user_id, allow_sca=False, full_history=False)
     sca_aborted = False
 
     client = FinTS3PinTanClient(blz, user, pin, url, product_id=product_id, from_data=from_data)
+    watch_bank_messages(client)
+    resolve_tan_medium(client, profile.get("tan_medium"), lambda m: print(f"[bank-sync] [{label}] {m}"))
 
     txn_rows = []
     bal_rows = []
@@ -593,6 +709,106 @@ def sync_profile(profile, supabase_user_id, allow_sca=False, full_history=False)
     }
 
 
+def mask_iban(iban):
+    """'DE02 …0557' — enough to recognise an account in the test result, without the full IBAN."""
+    iban = (iban or "").replace(" ", "")
+    return f"{iban[:4]} …{iban[-4:]}" if len(iban) > 8 else (iban or None)
+
+
+def test_profile(profile, supabase_user_id, allow_sca=True):
+    """Connection test (settings page, "Verbindung testen"): login, TAN medium, account list.
+    Writes NO transactions and NO balances. The client state IS saved (like a sync), so a
+    test that cost an app approval spares the next sync that approval. Raises like sync_profile."""
+    url = profile["url"]
+    blz = re.sub(r"\D", "", profile["blz"])
+    user = profile["user"]
+    label = profile.get("label") or "Bank"
+    supabase_url = os.environ["NEXT_PUBLIC_SUPABASE_URL"]
+    key = bank_key(blz, user)
+    from_data = load_client_state(supabase_url, supabase_user_id, key)
+    sca_state = {"sca_performed": False}
+    log_lines = []
+
+    def log(m):
+        log_lines.append(m)
+        print(f"[bank-test] [{label}] {m}")
+
+    client = FinTS3PinTanClient(blz, user, profile["pin"], url,
+                                product_id=profile.get("product_id") or None, from_data=from_data)
+    watch_bank_messages(client)
+    resolve_tan_medium(client, profile.get("tan_medium"), log)
+
+    accounts = []
+    mechanism = None
+    try:
+        with client:
+            init_resp = getattr(client, "init_tan_response", None)
+            while isinstance(init_resp, NeedTANResponse):
+                resolved = resolve_decoupled(client, init_resp, allow_sca, sca_state)
+                client.init_tan_response = resolved if isinstance(resolved, NeedTANResponse) else None
+                init_resp = client.init_tan_response
+            for acc in settle(client, client.get_sepa_accounts(), allow_sca, sca_state):
+                accounts.append({"iban": mask_iban(acc.iban), "bic": acc.bic})
+            try:
+                sf = client.get_current_tan_mechanism()
+                mechanism = getattr(client.get_tan_mechanisms().get(sf), "name", None) or sf
+            except Exception:  # noqa: BLE001 - informational only
+                mechanism = None
+    finally:
+        try:
+            save_client_state(supabase_url, supabase_user_id, key,
+                              client.deconstruct(including_private=True), label, sca_state["sca_performed"])
+        except Exception as exc:  # noqa: BLE001
+            print(f"[bank-test] Client-Zustand nicht serialisierbar: {exc}")
+
+    return {
+        "ok": True,
+        "accounts": accounts,
+        "tanMechanism": mechanism,
+        "tanMedium": client.selected_tan_medium or None,
+        "scaPerformed": sca_state["sca_performed"],
+        "notes": log_lines,
+    }
+
+
+def run_test(user_id, connection_id):
+    """Test exactly one of the user's own connections (by bank_connections.id)."""
+    supabase_url = os.environ["NEXT_PUBLIC_SUPABASE_URL"]
+    profile = next((p for p in load_db_profiles(supabase_url, user_id).get(user_id, [])
+                    if p.get("connection_id") == connection_id), None)
+    if profile is None:
+        raise NoConnection("Bankverbindung nicht gefunden.")
+    try:
+        result = test_profile(profile, user_id, allow_sca=True)
+    except ScaRequired:
+        raise
+    except FinTSClientPINError:
+        record_connection_result_error_only(supabase_url, user_id, profile, pin_rejected_text())
+        raise
+    except Exception as exc:  # noqa: BLE001
+        record_connection_result_error_only(supabase_url, user_id, profile, describe_fints_error(exc))
+        raise
+    # Success clears a stale error, but does NOT stamp last_sync_at: nothing was imported.
+    record_connection_result_error_only(supabase_url, user_id, profile, None)
+    return result
+
+
+def record_connection_result_error_only(base_url, user_id, profile, error):
+    """Like record_connection_result, but never touches last_sync_at (connection test)."""
+    if not profile.get("connection_id"):
+        return
+    msg = None if error is None else str(error).replace(profile.get("pin") or "\0", "***")[:300]
+    try:
+        requests.patch(
+            f"{base_url}/rest/v1/bank_connections",
+            headers=supabase_headers("return=minimal"),
+            params={"id": f"eq.{profile['connection_id']}", "user_id": f"eq.{user_id}"},
+            json={"last_error": msg}, timeout=30,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[bank-test] Verbindungsstatus nicht setzbar: {type(exc).__name__}")
+
+
 def run_sync(allow_sca=False, full_history=False, user_id=None):
     """Sync one user (user_id) or everybody with a connection (cron).
 
@@ -622,7 +838,7 @@ def run_sync(allow_sca=False, full_history=False, user_id=None):
             last_exc = exc
             continue
         except Exception as exc:  # noqa: BLE001
-            record_connection_result(supabase_url, uid, profile, f"{type(exc).__name__}: {exc}")
+            record_connection_result(supabase_url, uid, profile, describe_fints_error(exc))
             if single:
                 raise
             failed += 1
@@ -689,8 +905,16 @@ class handler(BaseHTTPRequestHandler):
         if user_id is not None and not re.fullmatch(r"[0-9a-fA-F-]{36}", user_id):
             self._json(400, {"ok": False, "error": "Ungültige Nutzer-ID."})
             return
+        # ?test=<connection id>: connection test for ONE connection of ONE user (settings page).
+        test_id = query.get("test", [None])[0]
+        if test_id is not None and (user_id is None or not re.fullmatch(r"[0-9a-fA-F-]{36}", test_id)):
+            self._json(400, {"ok": False, "error": "Verbindungstest braucht user und eine gültige Verbindungs-ID."})
+            return
 
         try:
+            if test_id is not None:
+                self._json(200, run_test(user_id, test_id))
+                return
             body = run_sync(allow_sca=allow_sca, full_history=full_history, user_id=user_id)
             self._json(200, body)
         except ScaRequired as exc:
@@ -707,9 +931,9 @@ class handler(BaseHTTPRequestHandler):
         except NoConnection as exc:
             self._json(403, {"ok": False, "error": str(exc)})
         except FinTSClientPINError:
-            self._json(500, {"ok": False, "error": "PIN/Zugangsdaten wurden von der Bank abgelehnt."})
+            self._json(500, {"ok": False, "error": pin_rejected_text()})
         except Exception as exc:  # noqa: BLE001
-            self._json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+            self._json(500, {"ok": False, "error": describe_fints_error(exc)})
 
     def _json(self, status, body):
         payload = json.dumps(body).encode("utf-8")

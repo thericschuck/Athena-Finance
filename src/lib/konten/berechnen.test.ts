@@ -4,6 +4,7 @@ import {
   abweichungVon,
   altersText,
   baueKontoZeilen,
+  fehlendeBankKonten,
   gruppeVon,
   gruppiereKonten,
   kontenKennzahlen,
@@ -169,4 +170,42 @@ test('Dezimal-Eingabe: deutsche und englische Schreibweisen, Tausenderpunkt, Mü
   assert.equal(parseDezimal('1e5'), null)
   assert.equal(parseDezimal('1,2,3'), null)
   assert.equal(parseDezimal('Infinity'), null)
+})
+
+test('Fehlt bei der Bank: nur innerhalb derselben Verbindung, ab 20 h Rückstand', () => {
+  const m = new Map([
+    ['DE01', { gebucht: 1, fetchedAt: '2026-12-15T12:00:00Z', bankLabel: 'Raiba' }],
+    ['DE02', { gebucht: 2, fetchedAt: '2026-12-10T12:00:00Z', bankLabel: 'Raiba' }], // geschlossen
+    ['DE03', { gebucht: 3, fetchedAt: '2026-12-15T02:00:00Z', bankLabel: 'Raiba' }], // 10 h: noch ok
+    ['DE04', { gebucht: 4, fetchedAt: '2026-12-01T12:00:00Z', bankLabel: 'Sparkasse' }], // ganze Verbindung alt
+  ])
+  const f = fehlendeBankKonten(m)
+  assert.deepEqual([...f.keys()], ['DE02'])
+  assert.equal(f.get('DE02'), '2026-12-10T12:00:00Z')
+})
+
+test('Konto-Zeilen: geschlossen, Nachfolger und Fehlt-Hinweis', () => {
+  const zeilen = baueKontoZeilen({
+    konten: [
+      konto('alt', 'Gemeinschaft Raiba', 'checking', { bank_iban: 'DE02', is_active: false, closed_at: '2026-12-31', successor_account_id: 'neu' }),
+      konto('neu', 'Gemeinschaft Spk', 'checking', { bank_iban: 'DE05' }),
+      konto('weg', 'Altes Tagesgeld', 'savings', { bank_iban: 'DE06' }),
+    ],
+    salden: new Map(),
+    buchungssummen: new Map(),
+    bankByIban: new Map([
+      ['DE02', { gebucht: 0, fetchedAt: '2026-12-01T12:00:00Z', bankLabel: 'Raiba' }],
+      ['DE06', { gebucht: 5, fetchedAt: '2026-12-01T12:00:00Z', bankLabel: 'Raiba' }],
+      ['DE07', { gebucht: 9, fetchedAt: '2026-12-15T12:00:00Z', bankLabel: 'Raiba' }],
+      ['DE05', { gebucht: 9, fetchedAt: '2026-12-15T12:00:00Z', bankLabel: 'Sparkasse' }],
+    ]),
+    letzteBuchung: new Map(),
+    verlauf: new Map(),
+  })
+  const [alt, neu, weg] = zeilen
+  assert.equal(alt.geschlossenAm, '2026-12-31')
+  assert.deepEqual(alt.nachfolger, { id: 'neu', name: 'Gemeinschaft Spk' })
+  assert.equal(alt.fehltBeiBankSeit, null, 'geschlossene Konten warnen nicht mehr')
+  assert.equal(neu.fehltBeiBankSeit, null)
+  assert.equal(weg.fehltBeiBankSeit, '2026-12-01T12:00:00Z')
 })

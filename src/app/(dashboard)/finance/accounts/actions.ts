@@ -4,7 +4,7 @@ import { getAuthUser } from '@/lib/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { parseForm, parseInput, issueMessage } from '@/lib/api/validate'
-import { idField, uuid, reqText, reqEnum, optText, boolTrue, currency, MAX_AMOUNT } from '@/lib/api/schemas'
+import { idField, uuid, isoDate, reqText, reqEnum, optText, boolTrue, currency, MAX_AMOUNT } from '@/lib/api/schemas'
 import { ANPASSUNG_BESCHREIBUNG, nachkommastellen, saldoAnpassung } from '@/lib/konten/berechnen'
 import { requireRows } from '@/lib/data/mutation'
 import { setzeGeteilt } from '@/lib/haushalt/teilen'
@@ -75,10 +75,19 @@ export async function updateAccount(
   if (!parsed.ok) return { error: issueMessage(parsed) }
   const { id, ...fields } = parsed.data
 
+  // Konto-Lebenszyklus (docs/konto-lebenszyklus.md): "inaktiv" heisst "zaehlt ab heute nicht mehr", nicht "hat nie existiert".
+  // Deaktivieren setzt daher ein Schliessdatum (heute, falls noch keins), Aktivieren hebt es samt Nachfolger auf.
+  // Ohne closed_at wuerde der Snapshot das Konto auch fuer vergangene Tage weglassen.
+  const { data: vorher } = await supabase.from('accounts').select('closed_at').eq('id', id).maybeSingle()
+  const lebenszyklus = fields.is_active
+    ? { closed_at: null, successor_account_id: null }
+    : { closed_at: vorher?.closed_at ?? heuteBerlinIso() }
+
   const { error } = await requireRows(supabase
     .from('accounts')
     .update({
       ...fields,
+      ...lebenszyklus,
       updated_at: new Date().toISOString(),
     })
     .eq('id', id))
@@ -253,6 +262,79 @@ export async function gleicheAbweichungAus(
   revalidatePath('/dashboard')
   revalidatePath('/analyse')
   return { ausgeglichen: true, betrag: diff, datum }
+}
+
+const schliessenSchema = z.object({
+  kontoId: uuid,
+  geschlossenAm: isoDate,
+  nachfolgerId: uuid.nullable(),
+})
+
+/** Pfade, die Konten, Salden oder den Verlauf zeigen. */
+function revalidateKonten(kontoId: string) {
+  revalidatePath('/finance/accounts')
+  revalidatePath(`/finance/accounts/${kontoId}`)
+  revalidatePath('/dashboard')
+  revalidatePath('/analyse')
+}
+
+/**
+ * Schliesst ein Konto (Konto-Lebenszyklus, docs/konto-lebenszyklus.md): `closed_at` = erster Tag OHNE Konto,
+ * `is_active = false`, optional ein Nachfolger. Buchungen und Saldenhistorie bleiben; Snapshot und Salden-Neuberechnung
+ * zaehlen das Konto fuer Tage vor `closed_at` weiter mit (fn_konto_zaehlt), ab dann nicht mehr.
+ * Ein Restsaldo wird NICHT blockiert (die UI warnt): ab dem Stichtag zaehlt er schlicht nicht mehr.
+ */
+export async function schliesseKonto(
+  kontoId: string,
+  geschlossenAm: string,
+  nachfolgerId: string | null,
+): Promise<{ error?: string }> {
+  const { supabase, user } = await getAuthUser()
+  if (!user) return { error: 'Nicht eingeloggt' }
+  const parsed = parseInput(schliessenSchema, { kontoId, geschlossenAm, nachfolgerId })
+  if (!parsed.ok) return { error: issueMessage(parsed) }
+  const d = parsed.data
+
+  // Kein Datum in der Zukunft: sonst waere das Konto heute inaktiv (App), im Snapshot aber noch aktiv (closed_at > heute).
+  if (d.geschlossenAm > heuteBerlinIso()) return { error: 'Das Schließdatum darf nicht in der Zukunft liegen.' }
+  if (d.nachfolgerId === d.kontoId) return { error: 'Ein Konto kann nicht sein eigener Nachfolger sein.' }
+
+  if (d.nachfolgerId) {
+    const { data: nf } = await supabase.from('accounts').select('id, is_active').eq('id', d.nachfolgerId).maybeSingle()
+    if (!nf) return { error: 'Nachfolgekonto nicht gefunden' }
+    if (!nf.is_active) return { error: 'Das Nachfolgekonto ist selbst geschlossen oder inaktiv.' }
+  }
+
+  const { error } = await requireRows(supabase
+    .from('accounts')
+    .update({
+      is_active: false,
+      closed_at: d.geschlossenAm,
+      successor_account_id: d.nachfolgerId,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', d.kontoId))
+  if (error) return { error: error.message }
+
+  revalidateKonten(d.kontoId)
+  return {}
+}
+
+/** Hebt eine Schliessung auf: wieder aktiv, Schliessdatum und Nachfolger weg. */
+export async function oeffneKontoWieder(kontoId: string): Promise<{ error?: string }> {
+  const { supabase, user } = await getAuthUser()
+  if (!user) return { error: 'Nicht eingeloggt' }
+  const idP = parseInput(uuid, kontoId)
+  if (!idP.ok) return { error: issueMessage(idP) }
+
+  const { error } = await requireRows(supabase
+    .from('accounts')
+    .update({ is_active: true, closed_at: null, successor_account_id: null, updated_at: new Date().toISOString() })
+    .eq('id', kontoId))
+  if (error) return { error: error.message }
+
+  revalidateKonten(kontoId)
+  return {}
 }
 
 const sortSchema = z.array(uuid).max(100, 'Zu viele Konten')

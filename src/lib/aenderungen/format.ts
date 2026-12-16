@@ -179,6 +179,7 @@ const FELDER: Record<string, Feld> = {
   start_date: { label: 'Startdatum', art: 'datum' },
   end_date: { label: 'Enddatum', art: 'datum' },
   due_date: { label: 'Fälligkeit', art: 'datum' },
+  closed_at: { label: 'Geschlossen ab', art: 'datum' },
   target_date: { label: 'Zieldatum', art: 'datum' },
   transaction_date: { label: 'Datum', art: 'datum' },
   gekauft_am: { label: 'Kaufdatum', art: 'datum' },
@@ -236,6 +237,7 @@ const FELDER: Record<string, Feld> = {
   ai_category_id: { label: 'Kategorie', art: 'ref' },
   contract_id: { label: 'Vertrag', art: 'ref' },
   transfer_to: { label: 'Umbuchung', art: 'ref' },
+  successor_account_id: { label: 'Nachfolgekonto', art: 'ref' },
   // Schalter
   is_active: { label: 'Aktiv', art: 'bool' },
   is_recurring: { label: 'Wiederkehrend', art: 'bool' },

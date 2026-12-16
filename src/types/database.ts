@@ -79,6 +79,7 @@ export type Database = {
       accounts: {
         Row: {
           bank_iban: string | null
+          closed_at: string | null
           color: string | null
           created_at: string
           currency: string
@@ -89,12 +90,14 @@ export type Database = {
           name: string
           shared: boolean
           sort_order: number
+          successor_account_id: string | null
           type: string
           updated_at: string
           user_id: string
         }
         Insert: {
           bank_iban?: string | null
+          closed_at?: string | null
           color?: string | null
           created_at?: string
           currency: string
@@ -105,12 +108,14 @@ export type Database = {
           name: string
           shared?: boolean
           sort_order?: number
+          successor_account_id?: string | null
           type: string
           updated_at?: string
           user_id: string
         }
         Update: {
           bank_iban?: string | null
+          closed_at?: string | null
           color?: string | null
           created_at?: string
           currency?: string
@@ -121,11 +126,20 @@ export type Database = {
           name?: string
           shared?: boolean
           sort_order?: number
+          successor_account_id?: string | null
           type?: string
           updated_at?: string
           user_id?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "accounts_successor_account_id_fkey"
+            columns: ["successor_account_id"]
+            isOneToOne: false
+            referencedRelation: "accounts"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       ai_conversations: {
         Row: {
@@ -826,6 +840,48 @@ export type Database = {
         }
         Relationships: []
       }
+      bank_institutes: {
+        Row: {
+          bank_group: string | null
+          bic: string | null
+          blz: string
+          city: string | null
+          fints_blz: string | null
+          fints_url: string | null
+          merged: boolean
+          name: string
+          search_text: string
+          updated_at: string
+          url_source: string | null
+        }
+        Insert: {
+          bank_group?: string | null
+          bic?: string | null
+          blz: string
+          city?: string | null
+          fints_blz?: string | null
+          fints_url?: string | null
+          merged?: boolean
+          name: string
+          search_text: string
+          updated_at?: string
+          url_source?: string | null
+        }
+        Update: {
+          bank_group?: string | null
+          bic?: string | null
+          blz?: string
+          city?: string | null
+          fints_blz?: string | null
+          fints_url?: string | null
+          merged?: boolean
+          name?: string
+          search_text?: string
+          updated_at?: string
+          url_source?: string | null
+        }
+        Relationships: []
+      }
       bank_transactions: {
         Row: {
           account_bic: string | null
@@ -987,6 +1043,7 @@ export type Database = {
           user_id: string
         }
         Insert: {
+          category_id?: string | null
           created_at?: string
           icon?: string | null
           id?: string
@@ -997,6 +1054,7 @@ export type Database = {
           user_id: string
         }
         Update: {
+          category_id?: string | null
           created_at?: string
           icon?: string | null
           id?: string

@@ -135,3 +135,21 @@ export async function recordSyncResult(
   const { error } = await db().from(TABLE).update(patch).eq('user_id', userId).in('bank_key', bankKeys)
   if (error && error.code !== '42P01') console.warn('[fints] Sync-Status nicht speicherbar:', error.code ?? '')
 }
+
+/** Eine Verbindung des Nutzers (ohne Geheimnisse), oder null. */
+export async function getBankConnection(userId: string, id: string): Promise<BankConnectionPublic | null> {
+  const { data, error } = await db().from(TABLE).select(PUBLIC_COLUMNS).eq('user_id', userId).eq('id', id).maybeSingle()
+  if (error || !data) return null
+  return rowToPublic(data as unknown as Omit<BankConnectionRow, 'username_enc' | 'pin_enc'>)
+}
+
+/**
+ * Ergebnis eines Verbindungstests vermerken: nur `last_error` (null = ok). `last_sync_at` bleibt unberuehrt,
+ * weil ein Test nichts importiert.
+ */
+export async function setConnectionError(userId: string, id: string, error: string | null): Promise<void> {
+  const { error: dbError } = await db().from(TABLE)
+    .update({ last_error: error ? error.slice(0, 300) : null })
+    .eq('user_id', userId).eq('id', id)
+  if (dbError && dbError.code !== '42P01') console.warn('[fints] Teststatus nicht speicherbar:', dbError.code ?? '')
+}

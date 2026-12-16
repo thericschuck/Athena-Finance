@@ -63,11 +63,43 @@ export interface KontoEingabe {
   is_active: boolean
   sort_order: number
   shared?: boolean
+  closed_at?: string | null
+  successor_account_id?: string | null
 }
 
 export interface BankInfo {
   gebucht: number
   fetchedAt: string
+  /** Bankverbindung, aus der die Zeile stammt (`bank_balance.bank_label`); `null` bei Altbeständen. */
+  bankLabel?: string | null
+}
+
+/**
+ * Ab wie vielen Stunden Rückstand zum jüngsten Abruf DERSELBEN Bankverbindung ein Konto als „von der Bank nicht
+ * mehr geliefert“ gilt. Alle Konten einer Verbindung werden im selben Lauf geschrieben (Sekunden auseinander);
+ * 20 h lassen einen verpassten Cron-Lauf zu, ohne dass ein einzelner Bank-Schluckauf sofort warnt.
+ */
+export const FEHLT_AB_STUNDEN = 20
+
+/**
+ * Je IBAN: Zeitpunkt des letzten Abrufs, wenn das Konto beim jüngsten Abruf seiner Verbindung gefehlt hat.
+ * Verglichen wird nur innerhalb derselben Verbindung (`bankLabel`): ist eine ganze Verbindung gestört, sind alle
+ * ihre Konten gleich alt und keins „fehlt“ (das zeigt dann der alte Sync-Stand). Ohne Label: eine gemeinsame Gruppe.
+ */
+export function fehlendeBankKonten(bankByIban: Map<string, BankInfo>): Map<string, string> {
+  const juengster = new Map<string, number>()
+  for (const b of bankByIban.values()) {
+    const key = b.bankLabel ?? ''
+    const t = Date.parse(b.fetchedAt)
+    if (Number.isFinite(t) && t > (juengster.get(key) ?? -Infinity)) juengster.set(key, t)
+  }
+  const aus = new Map<string, string>()
+  for (const [iban, b] of bankByIban) {
+    const t = Date.parse(b.fetchedAt)
+    const max = juengster.get(b.bankLabel ?? '')
+    if (Number.isFinite(t) && max !== undefined && max - t > FEHLT_AB_STUNDEN * 3_600_000) aus.set(iban, b.fetchedAt)
+  }
+  return aus
 }
 
 /** Baut die Zeilen der Liste aus den Rohdaten der Loader. */
@@ -82,6 +114,8 @@ export function baueKontoZeilen(eingabe: {
   letzteBuchung: Map<string, string>
   verlauf: Map<string, KontoVerlauf>
 }): KontoZeile[] {
+  const fehlend = fehlendeBankKonten(eingabe.bankByIban)
+  const namen = new Map(eingabe.konten.map((k) => [k.id, k.name]))
   return eingabe.konten.map((k) => {
     const bank = k.bank_iban ? eingabe.bankByIban.get(k.bank_iban) : undefined
     const istBank = Boolean(k.bank_iban)
@@ -114,6 +148,11 @@ export function baueKontoZeilen(eingabe: {
       stand,
       verlauf,
       delta: werte.length >= 2 ? rund2(werte[werte.length - 1] - werte[0]) : null,
+      geschlossenAm: k.closed_at ?? null,
+      nachfolger: k.successor_account_id && namen.has(k.successor_account_id)
+        ? { id: k.successor_account_id, name: namen.get(k.successor_account_id)! }
+        : null,
+      fehltBeiBankSeit: k.is_active && k.bank_iban ? (fehlend.get(k.bank_iban) ?? null) : null,
     }
   })
 }

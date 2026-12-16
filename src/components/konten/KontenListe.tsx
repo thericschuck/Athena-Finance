@@ -1,13 +1,14 @@
 'use client'
 
 import Link from 'next/link'
-import { AlertTriangle, ArrowDown, ArrowUp, Landmark } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowRight, ArrowUp, Landmark, Unplug } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { AccountSparkline } from '@/components/finance/account-sparkline'
 import { EditAccountDialog, DeleteAccountButton } from '@/components/finance/account-form'
 import { AnalyseKennzahlInfo } from '@/components/analyse/AnalyseKennzahlInfo'
 import { SaldoSetzenDialog } from '@/components/konten/SaldoSetzenDialog'
 import { AbweichungAusgleichen } from '@/components/konten/AbweichungAusgleichen'
+import { KontoSchliessenDialog, KontoWiederOeffnen, type NachfolgerOption } from '@/components/konten/KontoLebenszyklus'
 import { useKontenSortierung } from '@/components/konten/KontenSortierung'
 import { fmtCurrency } from '@/lib/format'
 import { TYP_LABELS } from '@/lib/konten/berechnen'
@@ -52,6 +53,8 @@ const CHIP = 'inline-flex items-center gap-1 rounded-full bg-muted px-1.5 py-0.5
 
 export function KontenListe({ gruppen, locale }: { gruppen: GruppeAnzeige[]; locale: string }) {
   const sort = useKontenSortierung()
+  // Nachfolger-Auswahl beim Schliessen: alle aktiven Konten (die Liste zeigt aktive immer).
+  const aktive: NachfolgerOption[] = gruppen.flatMap((g) => g.konten.filter((k) => k.zeile.aktiv).map((k) => ({ id: k.zeile.id, name: k.zeile.name })))
   return (
     <div className="space-y-5">
       {gruppen.map((g) => {
@@ -87,6 +90,7 @@ export function KontenListe({ gruppen, locale }: { gruppen: GruppeAnzeige[]; loc
                   gruppe={g.key}
                   erste={i === 0}
                   letzte={i === konten.length - 1}
+                  optionen={aktive.filter((o) => o.id !== k.zeile.id)}
                 />
               ))}
             </ul>
@@ -97,7 +101,7 @@ export function KontenListe({ gruppen, locale }: { gruppen: GruppeAnzeige[]; loc
   )
 }
 
-function Marken({ z, locale }: { z: KontoZeile; locale: string }) {
+function Marken({ z, locale, optionen }: { z: KontoZeile; locale: string; optionen: NachfolgerOption[] }) {
   return (
     <>
       {z.istBank && (
@@ -111,7 +115,32 @@ function Marken({ z, locale }: { z: KontoZeile; locale: string }) {
           Bank
         </AnalyseKennzahlInfo>
       )}
-      {!z.aktiv && <span className={CHIP}>inaktiv</span>}
+      {!z.aktiv && (
+        <span className={CHIP}>{z.geschlossenAm ? `geschlossen ab ${fmtTag(z.geschlossenAm, locale)}` : 'inaktiv'}</span>
+      )}
+      {z.nachfolger && (
+        <Link href={`/finance/accounts/${z.nachfolger.id}`} className={`${CHIP} hover:text-foreground`}>
+          <ArrowRight className="size-2.5" aria-hidden />
+          {z.nachfolger.name}
+        </Link>
+      )}
+      {z.fehltBeiBankSeit && (
+        <span className="inline-flex items-center gap-1.5">
+          <AnalyseKennzahlInfo
+            className="inline-flex cursor-help items-center gap-1 rounded-full bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-warning outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            titel="Bank liefert das Konto nicht mehr"
+            zeilen={[['Zuletzt geliefert', new Date(z.fehltBeiBankSeit).toLocaleDateString(locale)]]}
+            text="Beim letzten Abruf dieser Bankverbindung war das Konto nicht mehr dabei, die anderen Konten derselben Bank schon. Meist heißt das: Die Bank hat es geschlossen. Der angezeigte Saldo ist der zuletzt gemeldete. Ist es wirklich zu, hier schließen; Verlauf und Buchungen bleiben."
+          >
+            <Unplug className="size-2.5" aria-hidden />
+            Bank liefert nicht mehr
+          </AnalyseKennzahlInfo>
+          <KontoSchliessenDialog
+            kontoId={z.id} name={z.name} saldo={z.saldo} waehrung={z.currency} locale={locale}
+            istBank={z.istBank} optionen={optionen} hervorgehoben
+          />
+        </span>
+      )}
       {z.currency !== 'EUR' && <span className={CHIP}>{z.currency}</span>}
       {z.abweichung !== null && z.saldo !== null && z.buchungssumme !== null && (
         <span className="inline-flex items-center gap-1.5">
@@ -150,13 +179,14 @@ function StandText({ stand }: { stand: StandAnzeige | null }) {
 }
 
 function Zeile({
-  k, locale, gruppe, erste, letzte,
+  k, locale, gruppe, erste, letzte, optionen,
 }: {
   k: KontoAnzeige
   locale: string
   gruppe: KontoGruppeKey
   erste: boolean
   letzte: boolean
+  optionen: NachfolgerOption[]
 }) {
   const sort = useKontenSortierung()
   const { zeile: z, stand } = k
@@ -199,7 +229,7 @@ function Zeile({
           {z.name}
         </Link>
         <span className="hidden shrink-0 items-center gap-1.5 md:inline-flex">
-          <Marken z={z} locale={locale} />
+          <Marken z={z} locale={locale} optionen={optionen} />
         </span>
       </div>
 
@@ -239,7 +269,7 @@ function Zeile({
       {/* Marken + Stand (Handy) */}
       <div className={`col-start-1 row-start-3 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-[18px] md:hidden ${ausgegraut}`}>
         <StandText stand={stand} />
-        <Marken z={z} locale={locale} />
+        <Marken z={z} locale={locale} optionen={optionen} />
       </div>
 
       {/* Aktionen: auf dem Handy immer sichtbar, am Desktop bei Hover/Fokus */}
@@ -273,6 +303,14 @@ function Zeile({
               />
             )}
             <EditAccountDialog account={kontoRow} />
+            {z.aktiv ? (
+              <KontoSchliessenDialog
+                kontoId={z.id} name={z.name} saldo={z.saldo} waehrung={z.currency} locale={locale}
+                istBank={z.istBank} optionen={optionen}
+              />
+            ) : (
+              <KontoWiederOeffnen kontoId={z.id} name={z.name} />
+            )}
             <DeleteAccountButton account={kontoRow} />
           </>
         )}

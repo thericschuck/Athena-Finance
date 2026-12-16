@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { requireAuthUser } from '@/lib/supabase/server'
 import { resolveScope } from '@/lib/haushalt/resolve'
@@ -172,6 +173,21 @@ export default async function AccountDetailPage({ params, searchParams }: PagePr
     <UrlFiltersProvider resetKeys="seite">
       <div className="flex flex-col gap-5 p-4 sm:p-8">
         <KontoKopf daten={detail} kontostand={kontostand} />
+        {account.closed_at && (
+          // Konto-Lebenszyklus: geschlossen, Historie bleibt sichtbar; wieder öffnen geht in der Kontenliste (Archiv).
+          <p className="-mt-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+            Geschlossen ab {new Date(`${account.closed_at}T12:00:00Z`).toLocaleDateString(locale, { timeZone: 'UTC' })}.
+            {' '}Buchungen und Verlauf bis dahin bleiben erhalten; ab diesem Tag zählt das Konto nicht mehr zum Vermögen.
+            {(() => {
+              const nf = account.successor_account_id ? accounts.find((a) => a.id === account.successor_account_id) : undefined
+              return nf ? (
+                <> Nachfolger:{' '}
+                  <Link href={`/finance/accounts/${nf.id}`} className="font-medium text-foreground hover:underline">{nf.name}</Link>
+                </>
+              ) : null
+            })()}
+          </p>
+        )}
         <ZuletztGeaendert info={zuletzt} className="-mt-3" />
 
         {/* Ein Zeitraum (und ggf. ein Monat) gilt für alles darunter. Ohne jede Buchung gibt es
