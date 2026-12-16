@@ -1,6 +1,7 @@
 'use client'
 
-import { DEFAULT_FINTS_BLZ, DEFAULT_FINTS_URL } from '@/lib/fints/defaults'
+import { kennungsHinweis, type Institut } from '@/lib/fints/institute'
+import { BankAuswahl, BankSuche } from './bank-suche'
 import { useActionState, useCallback, useEffect, useState, useTransition } from 'react'
 import { toast } from 'sonner'
 import {
@@ -11,7 +12,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { AlertTriangle, Landmark, Loader2, Lock, Pencil, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, CircleDashed, Landmark, Loader2, Lock, Pencil, Plus, Stethoscope, Trash2, XCircle } from 'lucide-react'
+import type { VerbindungsTest } from '@/lib/fints/connection-test'
 import { useFormat } from '@/lib/hooks/use-format'
 
 function formatDateTime(iso: string | null, fmtDateTime: (iso: string) => string): string {
@@ -107,6 +109,24 @@ function ConnectionItem({
   const { fmtDateTime } = useFormat()
   const [editing, setEditing] = useState(false)
   const [pending, startTransition] = useTransition()
+  const [testLaeuft, setTestLaeuft] = useState(false)
+  const [test, setTest] = useState<VerbindungsTest | null>(null)
+
+  async function testen() {
+    setTestLaeuft(true)
+    setTest(null)
+    try {
+      const res = await fetch(`/api/bank/connections/${c.id}/test`, { method: 'POST' })
+      const body = await res.json().catch(() => ({})) as VerbindungsTest & { error?: string }
+      if (!res.ok) toast.error(body.error ?? 'Verbindungstest fehlgeschlagen')
+      else setTest(body)
+    } catch {
+      toast.error('Verbindungstest fehlgeschlagen (keine Antwort)')
+    } finally {
+      setTestLaeuft(false)
+      onChanged()
+    }
+  }
 
   function remove() {
     const fd = new FormData()
@@ -128,6 +148,14 @@ function ConnectionItem({
           </p>
         </div>
         <div className="flex gap-1 shrink-0">
+          <Button
+            size="sm" variant="outline" className="h-8 gap-1.5 px-2.5 text-xs"
+            onClick={testen} disabled={testLaeuft}
+            title="Prüft Server/BLZ und Anmeldung, ohne Buchungen abzurufen"
+          >
+            {testLaeuft ? <Loader2 className="size-3.5 animate-spin" /> : <Stethoscope className="size-3.5" />}
+            {testLaeuft ? 'Teste…' : 'Testen'}
+          </Button>
           <Button size="icon" variant="ghost" className="size-8" aria-label="Bearbeiten" onClick={() => setEditing(e => !e)}>
             <Pencil className="size-3.5" />
           </Button>
@@ -145,7 +173,13 @@ function ConnectionItem({
       </div>
 
       <p className="text-xs text-muted-foreground">Letzter Abruf: {formatDateTime(c.lastSyncAt, fmtDateTime)}</p>
-      {c.lastError && (
+      {testLaeuft && (
+        <p className="text-xs text-muted-foreground">
+          Test läuft. Verlangt die Bank eine Freigabe, bestätige sie jetzt in deiner Banking-App (bis zu einigen Minuten).
+        </p>
+      )}
+      {test && <TestErgebnis test={test} />}
+      {c.lastError && !test && (
         <p className="text-xs text-destructive flex gap-1.5">
           <AlertTriangle className="size-3.5 shrink-0 mt-0.5" />
           <span className="break-words min-w-0">{c.lastError}</span>
@@ -154,6 +188,34 @@ function ConnectionItem({
 
       {editing && <EditForm connection={c} onDone={() => { setEditing(false); onChanged() }} />}
     </li>
+  )
+}
+
+function TestErgebnis({ test }: { test: VerbindungsTest }) {
+  return (
+    <div className="space-y-1.5 rounded-md bg-muted/40 px-3 py-2 text-xs" role="status">
+      {test.schritte.map(s => (
+        <p key={s.key} className="flex gap-1.5">
+          {s.ok === true && <CheckCircle2 className="size-3.5 shrink-0 mt-0.5 text-success" aria-label="ok" />}
+          {s.ok === false && <XCircle className="size-3.5 shrink-0 mt-0.5 text-destructive" aria-label="Fehler" />}
+          {s.ok === null && <CircleDashed className="size-3.5 shrink-0 mt-0.5 text-muted-foreground" aria-label="übersprungen" />}
+          <span className="min-w-0 break-words">
+            <span className="font-medium">{s.titel}:</span> {s.text}
+          </span>
+        </p>
+      ))}
+      {test.konten.length > 0 && (
+        <p className="pl-5 text-muted-foreground">Konten: {test.konten.join(', ')}</p>
+      )}
+      {(test.tanVerfahren || test.tanMedium) && (
+        <p className="pl-5 text-muted-foreground">
+          TAN: {[test.tanVerfahren, test.tanMedium && `Gerät „${test.tanMedium}“`].filter(Boolean).join(' · ')}
+        </p>
+      )}
+      {test.freigabeErfolgt && (
+        <p className="pl-5 text-muted-foreground">Freigabe erteilt, der nächste Abruf braucht für ca. 90 Tage keine mehr.</p>
+      )}
+    </div>
   )
 }
 
@@ -173,25 +235,51 @@ function useActionToast(
 function AddForm({ onDone, onCancel, hasFallback }: { onDone: () => void; onCancel: () => void; hasFallback: boolean }) {
   const [state, action, pending] = useActionState<BankConnectionState, FormData>(addBankConnection, null)
   useActionToast(state, 'Bankverbindung gespeichert', onDone)
+  // Gewaehlte Bank fuellt BLZ, URL und Bezeichnung; alle drei bleiben unter „Erweitert“ bzw. im Feld ueberschreibbar.
+  const [institut, setInstitut] = useState<Institut | null>(null)
+  const [blz, setBlz] = useState('')
+  const [url, setUrl] = useState('')
+  const [label, setLabel] = useState('')
+  const [erweitert, setErweitert] = useState(false)
+
+  function waehle(i: Institut) {
+    setInstitut(i)
+    setBlz(i.fintsBlz ?? i.blz)
+    setUrl(i.fintsUrl ?? '')
+    setLabel(i.name)
+    if (!i.fintsUrl) setErweitert(true)
+  }
 
   return (
-    <form action={action} autoComplete="off" className="space-y-3 rounded-md border border-dashed border-border p-3">
+    <form action={action} autoComplete="off" onInvalidCapture={() => setErweitert(true)} className="space-y-3 rounded-md border border-dashed border-border p-3">
       <p className="text-sm font-medium">Neue Bankverbindung</p>
       {hasFallback && (
         <p className="text-xs text-muted-foreground">
           Achtung: Mit dem Speichern wird diese Verbindung statt der serverseitig hinterlegten verwendet.
         </p>
       )}
+      {institut
+        ? <BankAuswahl institut={institut} onAendern={() => setInstitut(null)} />
+        : <BankSuche onWahl={waehle} autoFocus />}
+
+      <details open={erweitert} onToggle={(e) => setErweitert(e.currentTarget.open)} className="text-sm">
+        <summary className="cursor-pointer text-xs text-muted-foreground">Erweitert: BLZ und Bank-URL von Hand</summary>
+        <div className="mt-2 grid gap-3 sm:grid-cols-[10rem_1fr]">
+          <Field id="bc-blz" name="blz" label="BLZ" placeholder="8 Ziffern" inputMode="numeric" value={blz} onChange={(e) => setBlz(e.target.value)} />
+          <Field id="bc-url" name="fints_url" label="Bank-URL (FinTS-Endpunkt)" placeholder="https://…" type="url" value={url} onChange={(e) => setUrl(e.target.value)} />
+        </div>
+      </details>
+
+      <Field id="bc-label" name="label" label="Bezeichnung" placeholder="z. B. Sparkasse" value={label} onChange={(e) => setLabel(e.target.value)} />
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field id="bc-label" name="label" label="Bezeichnung" placeholder="z. B. Raiffeisenbank" />
-        <Field id="bc-blz" name="blz" label="BLZ" placeholder="8 Ziffern" inputMode="numeric" defaultValue={DEFAULT_FINTS_BLZ} />
-      </div>
-      <Field id="bc-url" name="fints_url" label="Bank-URL (FinTS-Endpunkt)" placeholder="https://…" type="url" defaultValue={DEFAULT_FINTS_URL} />
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field id="bc-username" name="username" label="Benutzerkennung (VR-NetKey o. Ä.)" />
+        <Field id="bc-username" name="username" label="Benutzerkennung" />
         <Field id="bc-pin" name="pin" label="PIN" type="password" autoComplete="new-password" />
       </div>
-      <Field id="bc-tan" name="tan_medium" label="TAN-Medium (optional)" placeholder="z. B. SecureGo plus" required={false} />
+      <p className="-mt-1.5 text-xs text-muted-foreground">{kennungsHinweis(institut?.gruppe ?? null)}</p>
+      <Field id="bc-tan" name="tan_medium" label="TAN-Gerät (optional)" placeholder="leer = automatisch" required={false} />
+      <p className="-mt-1.5 text-xs text-muted-foreground">
+        Nur nötig, wenn du mehrere Geräte für die Freigabe hast: der Gerätename aus der Banking-App, nicht das Verfahren (also nicht „pushTAN“).
+      </p>
       <div className="flex gap-2">
         <Button type="submit" size="sm" disabled={pending}>{pending ? 'Wird gespeichert…' : 'Speichern'}</Button>
         <Button type="button" size="sm" variant="ghost" onClick={onCancel}>Abbrechen</Button>
@@ -209,7 +297,7 @@ function EditForm({ connection: c, onDone }: { connection: BankConnectionsOvervi
       <input type="hidden" name="id" value={c.id} />
       <Field id={`bc-${c.id}-label`} name="label" label="Bezeichnung" defaultValue={c.label} />
       <Field id={`bc-${c.id}-url`} name="fints_url" label="Bank-URL" type="url" defaultValue={c.fintsUrl} />
-      <Field id={`bc-${c.id}-tan`} name="tan_medium" label="TAN-Medium (optional)" defaultValue={c.tanMedium ?? ''} required={false} />
+      <Field id={`bc-${c.id}-tan`} name="tan_medium" label="TAN-Gerät (optional, leer = automatisch)" defaultValue={c.tanMedium ?? ''} required={false} />
       <Field
         id={`bc-${c.id}-pin`} name="pin" label="Neue PIN (leer = unverändert)" type="password"
         autoComplete="new-password" required={false}
