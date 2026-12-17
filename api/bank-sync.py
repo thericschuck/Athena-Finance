@@ -548,6 +548,32 @@ def settle(client, result, allow_sca, state):
     return result
 
 
+def settle_transactions(client, result, allow_sca, state):
+    """settle() for get_transactions() — mirror of scripts/fints/fints_sync.py settle_transactions().
+
+    For camt banks (Atruvia/Volks- und Raiffeisenbanken: no MT940/HKKAZ) python-fints parses the
+    XML inside get_transactions() only when NO approval was needed. If the bank asks for one —
+    always the case for anything older than 90 days, i.e. every ?full=1 run — get_transactions()
+    returns the NeedTANResponse early, and resuming via send_tan() hands back the RAW
+    (booked_streams, pending_streams) tuple of camt byte strings instead of transactions.
+    Iterating that tuple yields two lists without `.data`, so the account silently imported
+    nothing. MT940 banks (Sparkasse) get parsed data on resume and pass straight through.
+    """
+    settled = settle(client, result, allow_sca, state)
+    if isinstance(settled, tuple) and len(settled) == 2:
+        from fints.camt_parser import camt053_to_dict
+        from fints.models import Transaction
+
+        booked_streams, _pending_streams = settled
+        parsed = []
+        for stream in booked_streams or []:
+            parsed.extend(Transaction(t) for t in camt053_to_dict(stream))
+        print(f"[fints] Umsätze nach App-Freigabe nachträglich geparst: {len(parsed)} Buchung(en) "
+              f"aus {len(booked_streams or [])} camt-Auszug/-Auszügen.")
+        return parsed
+    return settled
+
+
 def sync_profile(profile, supabase_user_id, allow_sca=False, full_history=False):
     """Run one FinTS sync for one bank login and upsert the result.
 
@@ -619,7 +645,7 @@ def sync_profile(profile, supabase_user_id, allow_sca=False, full_history=False)
                     pass  # balance is best-effort; transactions matter more
 
                 try:
-                    txns = settle(client, client.get_transactions(acc, start_date, None), allow_sca, sca_state)
+                    txns = settle_transactions(client, client.get_transactions(acc, start_date, None), allow_sca, sca_state)
                 except ScaRequired:
                     raise
                 except Exception as exc:  # noqa: BLE001
@@ -630,6 +656,7 @@ def sync_profile(profile, supabase_user_id, allow_sca=False, full_history=False)
                     warnings.append(warning)
                     continue
 
+                dropped = 0
                 for txn in txns:
                     data = getattr(txn, "data", None) or {}
                     amount_obj = data.get("amount")
@@ -643,6 +670,7 @@ def sync_profile(profile, supabase_user_id, allow_sca=False, full_history=False)
                             amount = None
                         currency = getattr(amount_obj, "currency", None) or "EUR"
                     if amount is None:
+                        dropped += 1
                         continue
 
                     value_date = data.get("date")
@@ -651,6 +679,7 @@ def sync_profile(profile, supabase_user_id, allow_sca=False, full_history=False)
                         # bank_transactions.value_date/account_iban are NOT NULL, and a batch
                         # POST here fails (and drops) the *whole* request on one bad row —
                         # skip rather than let one unparseable line take the rest down.
+                        dropped += 1
                         continue
                     entry_date = data.get("entry_date") or data.get("guessed_entry_date")
                     entry_date_str = entry_date.isoformat() if entry_date else None
@@ -677,6 +706,10 @@ def sync_profile(profile, supabase_user_id, allow_sca=False, full_history=False)
                         "bank_reference": bank_reference,
                         "external_id": build_external_id(acc.iban, bank_reference, value_date_str, amount, description),
                     })
+                if dropped:
+                    warning = f"{dropped} Umsatz/Umsätze für {acc.iban} ohne Betrag/Datum verworfen."
+                    print(f"[fints] {warning}")
+                    warnings.append(warning)
 
     except ScaRequired:
         sca_aborted = True
